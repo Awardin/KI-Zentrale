@@ -4977,10 +4977,13 @@ Starttermin, keine Zahlen und keine Heilaussagen. Am Studio wurde dafür nichts 
   Windows-Programme ohne Monitor ~0,7 GiB (Chrome, Claude, Explorer); der Plan meldete vor dem Start 150 MiB zu wenig,
   der Start lief trotzdem. Danach FLYX 128K wieder gestartet.
 - **Offen:** weitere Runden (Streuung), Basis auf der Suprim messen, Bild-Test, Concept auf Deutsch in
-  DSH gegen DaisyRose, FLYX als Zentrale-Eintrag (eigene Art oder `python_dienst`-ähnlich). Durch den Monitor an der FE
-  sind `qwen27-unsloth`/DaisyRose (fest auf der FE) knapp (23,3 GB belegt) und die Strata-Reserven (700 FE /
-  1.800 Suprim) passen nicht mehr zur Monitorkarte.
+  DSH gegen DaisyRose, Anbieternamen in DSH Desktop an die neuen Karten anpassen (etwa „NInfer 2 – Suprim“).
+  Erledigt am selben Tag: FLYX-Eintrag, feste Karten auf die Suprim, Strata-Reserven.
 - Messdateien: `Projekte\Lokale-Wissensextraktion\nachweise\2026-12-01-qwen-concept`.
+- **Committet und gepusht** (01.12.2026, Sascha „Ja, committen + pushen“): `9a0a4cb` mit dem Zentrale-Teil, dazu die
+  schon laufenden Einträge Inkling 2 Mini und Apex Miniplus und die PLAN.md-Notizen seit 26.11. Nicht darin: Studio
+  und Werkstatt (Gesicht verbessern, Bausteine, Cloud, 3D-Figur; Abnahme teils offen) samt STUDIO.md und deren Specs.
+  Bau-Worktree `ki-zentrale-flyx` und Zweig `bau/flyx-eintrag` entfernt.
 
 ## Offen
 
