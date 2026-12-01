@@ -1,8 +1,8 @@
 # KI-Zentrale – Arbeitsregeln für Agenten
 
 Lokale Apps für Saschas zwei Grafikkarten: seit 14.10.2026 zwei RTX 3090 mit je 24 GiB – „RTX 3090 FE“ = Karte 0
-(gpu:0, Steckplatz 02; Monitor 16.–20.10.2026) und „RTX 3090 Suprim“ = Karte 1 (gpu:1, Steckplatz 04; seit 20.10.2026
-wieder mit Monitor, vorher bis 16.10.2026). Die RTX 3080 (20 GB) ist seit 22.10.2026 Karte 2,
+(gpu:0, Steckplatz 02; Monitor 16.–20.10.2026 und seit 01.12.2026) und „RTX 3090 Suprim“ = Karte 1 (gpu:1, Steckplatz 04;
+Monitor bis 16.10.2026 und 20.10.–01.12.2026, seither Hauptkarte). Die RTX 3080 (20 GB) ist seit 22.10.2026 Karte 2,
 seit 23.10.2026 am M.2-Steckplatz (Bus 87, PCIe 4.0 ×4, 6,6 GB/s; vorher USB4, 3,1 GB/s), und ist **Nebenkarte** (`nebenkarte` in `zentrale\config.json`): Vorrang nur für LightOnOCR und
 Whisper, wenn sie ganz darauf passen; für Strata und verteilte Modelle ungeeignet (Strata am M.2 am 23.10.2026 neu gemessen: weiter halb bis ein Drittel so schnell beim Schreiben).
 **Seit 04.11.2026 ist die 3080 ausgebaut** (PCIe-Fehler am M.2): Was sie bevorzugt, nimmt eine 3090; ComfyUI-Prozess 3
@@ -33,7 +33,17 @@ Ebenen-Layouts im Atelier (Thumbnail, Flyer, Social) und Fibo 2.0 – nur nicht-
   überschreiben; die Zentrale erkennt die Prozesse aller so genannten Installationen. Das Setup der neuen Fassung nur mit
   `STRATA_SETTINGS_FILE=C:\LLM\runtimes\Strata-0.2.21\settings-test.json` und `--data-dir` aufrufen, sonst sammelt es
   die Modelldateien der alten Installation ein ([SPEC-strata-zweite-installation.md](SPEC-strata-zweite-installation.md),
-  PLAN.md 24.11.2026).
+  PLAN.md 24.11.2026). **Seit 26.11.2026 steht dieser Ordner auf v0.2.22 mit Engine 0.1.69** (Name bleibt, Rückweg
+  `setup.py --rollback-engine`); die s21-Wahlen sind damit noch nicht gestartet (PLAN.md 26.11.2026). Komponenten der
+  Testinstallation (etwa `strata-inkling`) liegen in `Strata-0.2.21-data\components`: Setup-Aufrufe zusätzlich mit
+  `STRATA_COMPONENTS_DIR=C:\LLM\runtimes\Strata-0.2.21-data\components`.
+- **Inkling 2 Mini · SQ-20 · Strata** (26.11.2026, Auftrag Sascha): Eintrag `inkling-2-mini` (Art `polystrata`, Port
+  8114, eine RTX 3090 nach Kartenwahl, 128K, Bilder auf dem Prozessor), Strata-Testinstallation mit eigener Engine
+  `strata-inkling` 0.1.69, Modell `C:\LLM\models\Inkling-2-Mini` (SHA-256 geprüft). Varianten ohne DSpark (Standard,
+  84–86 Token/s Text, 83 Code) und mit DSpark (Code 100, Text 73); Einlesen 2.070–2.430 Token/s, Bedarf 22.500 MiB.
+  DSH-Vergleich 26.11.: Tarif 7/7 in 69 s, Recherche 4/4 (DaisyRose ebenfalls 7/7 und 4/4, aber 2–3-mal
+  langsamer). Sprachtest Physio-Experte 26.11.: schnell, aber ohne Kalkulation, D4 nicht geliefert, Sinnfehler –
+  dafür nicht geeignet (DaisyRose liefert, rechnet aber falsch und ist 4-mal langsamer). PLAN.md 26.11.2026.
 - **Werkstatt** (`werkstatt\`, Port 3895): fertig und abgenommen am 23.09.2026 – Transkription,
   Zusammenfassung, Studio (Bilder, Videos, Bibliothek), Messungen. Claude ist angemeldet, DeepSeek direkt
   angebunden (Schlüssel wird aus DSH Desktop gelesen), OpenRouter nur für kostenlose Modelle. Ornith hat
@@ -179,14 +189,24 @@ Ebenen-Layouts im Atelier (Thumbnail, Flyer, Social) und Fibo 2.0 – nur nicht-
   b11838 kennt die zusammengelegten Tensoren nicht), schreibt 72–73 Token/s (57 bei 60K). In DSH Desktop Anbieter
   „DaisyRose 27B – FE (128K)“. Seit 19.11.2026 läuft auch `qwen27-unsloth` auf b12549 (8–20 % schneller beim
   Schreiben); die übrigen llama.cpp-Einträge bleiben auf ihren Servern. PLAN.md 19.11.2026.
+- **Qwen Concept 27B** (01.12.2026, Auftrag Sascha): Testeintrag `qwen-concept-27b` (llama-server b12549, Port 8115,
+  Q4_K_M mit MTP, Bildteil des normalen Qwen 27B, 128K, `feste_karte` 1 = Suprim, Denkstufen nur xhigh/medium/low).
+  Denkt weniger und lief nicht aus dem Ruder, wo die Basis abbrach (erste Runde). Dazu Eintrag `flyx-concept-27b`
+  (dieselbe Datei mit FLYX v0.2.3 aus `C:\LLM\runtimes\FLYX`, `art` `llamacpp` mit `"starter": "flyx"`, Port 8116,
+  Suprim, Kontext 64K/128K/256K): schreibt 1,2–1,6-mal so schnell, liest ~0,7-mal so schnell ein wie llama.cpp.
+  **Seit 01.12.2026 hängt der Monitor an der FE, Hauptkarte ist die Suprim** (Sascha): feste Einträge (NInfer 1,
+  Qwen 27B Unsloth, DaisyRose, Concept, FLYX) auf Karte 1; NInfer 2 (96K) und Apex „128K · fest auf der FE“ auf der FE.
+  Strata-Reserven seit 01.12.2026 `--vram-reserve-mib 1800` (FE) / `--vram-reserve-later-mib 1000` (Suprim) in allen
+  Einstellungen beider Installationen, Bedarf 22.700 FE + 23.200 Suprim, geprüft ohne Auslagerung. PLAN.md 01.12.2026,
+  [SPEC-flyx.md](SPEC-flyx.md).
 - **Zwei RTX 3090, freie Kartenwahl** (Stufe 6, 14.10.2026, Auftrag Sascha): NInfer, LightOnOCR und ComfyUI nehmen die
   engste passende Karte (Monitorkarte nur bis 2 GiB Rest), Ornith verteilt Ollama (Gesamtbedarf), Strata braucht beide.
   Das Studio wählt je Auftrag: Bild ganz auf einer Karte, sonst geteilt; Videos seit Stufe 8 ganz auf einer Karte,
   nie auf der Monitorkarte (sonst geteilt, Videomodell nicht auf der Monitorkarte). Strata-Code v0.2.1.3 mit Engine 0.1.45.3 (Update 20.10.2026, vorher 0.1.45; Engine 0.1.46 gemessen und
   langsamer beim Einlesen, liegt in `engine\.previous`; Engine von Hand aus dem Release-Paket, `UPDATE.bat` bringt bei
   dieser Quellcode-Installation keine neue Engine mehr – PLAN.md, „Strata 0.2.0-beta, dann v0.2.1.3“) mit Reserve für die
-  Monitorkarte (seit 20.10.2026 wieder Monitor an der Suprim: `--vram-reserve-mib 700` FE, `--vram-reserve-later-mib 1800`
-  Suprim; 16.–20.10. Monitor an der FE: 1800 / 1000): 115–117 Token/s Text, 159–179 Code, Prompt 3.895 Token/s; ohne
+  Monitorkarte (seit 01.12.2026 Monitor an der FE: `--vram-reserve-mib 1800` FE, `--vram-reserve-later-mib 1000`
+  Suprim; 20.10.–01.12. Monitor an der Suprim: 700 / 1800): 115–117 Token/s Text, 159–179 Code, Prompt 3.895 Token/s; ohne
   die Reserve lagert Windows aus (16–19 Token/s). Ornith Q4 läuft jetzt
   Kontext wählbar (Varianten): Ornith Q4 256K oder 32K, Strata 128K mit Bildern, 256K oder Q4 mit Bildern (UD-IQ4_XS, genauer, seit 16.10.2026; braucht feste
   Auslagerungsdatei 64 GB); Q5 fest 128K. PLAN.md, Stufe 6.

@@ -231,9 +231,9 @@ class Strata(unittest.TestCase):
         self.health.assert_not_called()
 
     def _verbraucher(self):
-        karten = [{'index': 0, 'gesamt': 24576, 'belegt': 24300},
-                  {'index': 1, 'gesamt': 20480, 'belegt': 19350}]
-        v = self.erf._verbraucher(self.procs, karten, {0: {12: 23300}, 1: {12: 19300}},
+        karten = [{'index': 0, 'gesamt': 20480, 'belegt': 19350},
+                  {'index': 1, 'gesamt': 24576, 'belegt': 24300}]
+        v = self.erf._verbraucher(self.procs, karten, {0: {12: 19300}, 1: {12: 23300}},
                                  {'geladen': []}, {})
         return karten, v
 
@@ -241,7 +241,7 @@ class Strata(unittest.TestCase):
         self.assertEqual(self.erf.einordnen(12, self.procs), ('strata', self.e['name']))
         _, v = self._verbraucher()
         s = next(x for x in v if x['schluessel'] == 'strata')
-        self.assertEqual(s['mib_je_karte'], {0: 23300, 1: 19300})
+        self.assertEqual(s['mib_je_karte'], {0: 19300, 1: 23300})
         self.assertEqual((s['eintrag'], s['farbe'], s['blockiert']), (self.e['id'], '#7A4FB5', None))
         self.assertEqual(planung.plan_freigeben(v)['schritte'][0]['id'], 'beenden:strata')
 
@@ -250,7 +250,7 @@ class Strata(unittest.TestCase):
         karten = [dict(k, name='NVIDIA GeForce RTX 3090') for k in karten]
         n = self.erf.ninfer
         idx, grund = planung.karte_waehlen(karten, v, n, 768)
-        self.assertEqual((idx, grund), (0, None))  # Karte 1 wäre auch leer zu klein
+        self.assertEqual((idx, grund), (1, None))  # Karte 0 wäre auch leer zu klein
         plan = planung.plan_fuer_start(karten, v, dict(n, bedarf_mib={idx: n['bedarf_je_karte_mib']}), 768)
         self.assertTrue(plan['genug_platz'])
         self.assertEqual([s['id'] for s in plan['schritte']], ['beenden:strata'])

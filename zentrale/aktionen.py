@@ -8,7 +8,7 @@ import time
 
 from gemeinsam import gpu, winapi
 from . import planung
-from .erfassung import http_erreichbar, http_json, norm
+from .erfassung import http_erreichbar, http_json, llamacpp_bereit, norm
 
 
 class Fehler(Exception):
@@ -441,12 +441,20 @@ class Aktionen:
         prozess = None
         beginn = time.time()
         if s['zustand'] != 'startet':
-            argv = [e['programm'], '-m', e['modelldatei']]
-            if e.get('mmproj'):
-                argv += ['--mmproj', e['mmproj']]
-            argv += ['--host', '127.0.0.1', '--port', str(e['port']), '--alias', e['modell_id']] + e['argumente']
             # Die gewählte Karte; Nummern wie nvidia-smi (Reihenfolge der Steckplätze).
             env = dict(os.environ, CUDA_DEVICE_ORDER='PCI_BUS_ID', CUDA_VISIBLE_DEVICES=str(karte))
+            if e.get('starter') == 'flyx':
+                argv = [e['programm'], 'serve', e['modelldatei'], '--host', '127.0.0.1', '--port', str(e['port']),
+                        '--name', e['modell_id'], '--no-browser', '--no-monitor', '--no-request-log']
+                if e.get('mmproj'):
+                    argv += ['--mmproj', e['mmproj']]
+                argv += e['argumente']
+                env['HF_HUB_OFFLINE'] = '1'
+            else:
+                argv = [e['programm'], '-m', e['modelldatei']]
+                if e.get('mmproj'):
+                    argv += ['--mmproj', e['mmproj']]
+                argv += ['--host', '127.0.0.1', '--port', str(e['port']), '--alias', e['modell_id']] + e['argumente']
             prozess = winapi.starte_losgeloest(argv, os.path.dirname(e['programm']), env,
                                                log_basis=os.path.join(self.logs, e['id']))
             self.log(f"{e['name']} gestartet auf Karte {karte}, PID {prozess.pid}, Port {e['port']}")
@@ -457,7 +465,7 @@ class Aktionen:
                 grund = _letzte_meldung(os.path.join(self.logs, e['id'] + '.err.log'))
                 raise Fehler(f"{e['name']} hat sich beim Start beendet. {grund}".strip())
             try:
-                if (http_json(url, timeout=1.0) or {}).get('status') == 'ok':
+                if llamacpp_bereit(e, http_json(url, timeout=1.0)):
                     return f"{e['name']} ist bereit ({round(time.time() - beginn)} s)."
             except Exception:
                 pass

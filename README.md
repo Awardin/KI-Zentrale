@@ -113,6 +113,16 @@ neu startet), „Chat-App beenden“ beendet nur diesen Prozess, „In eigenem F
   3090; Zentrale und Werkstatt setzen die Karte selbst. Rückweg: beide Benutzervariablen löschen, Ollama über die App
   beenden und neu starten (PLAN.md, 22.10.2026). Reicht es, ein einzelnes Modell freizugeben, schlägt die Zentrale das kleinste passende vor.
 - **Feste Karten** (`bedarf_mib`): Strata braucht beide Karten.
+- **Hauptkarte Suprim** (seit 01.12.2026, Sascha): Der Monitor bleibt an der FE. Einträge mit `feste_karte` stehen
+  darum auf der Suprim (Karte 1): NInfer 1, Qwen 27B Unsloth, DaisyRose, Qwen Concept und FLYX. Auf der FE mit Monitor
+  liegen nur die kleineren Fassungen (NInfer 2 mit 96K, Apex „128K · fest auf der FE“). Die Monitorkarte erkennt die
+  Zentrale live; ein Umstecken braucht keine Codeänderung, nur die festen Karten in `config.json`.
+- **FLYX statt llama-server** (seit 01.12.2026): Ein `llamacpp`-Eintrag mit `"starter": "flyx"` startet
+  `flyx.exe serve <modelldatei> --host 127.0.0.1 --port … --name <modell_id> --no-browser --no-monitor
+  --no-request-log [--mmproj …] <argumente>` mit `HF_HUB_OFFLINE=1` (nie ins Netz) und gilt erst als bereit, wenn
+  `/health` `load: "ready"` meldet. Erkennen, Beenden und Varianten wie bei llama-server. Eintrag
+  `flyx-concept-27b`: Port 8116, fest auf der Suprim, Kontext 64K / 128K (Standard) / 256K (ab 88K im Arbeitsspeicher).
+  Spec: [SPEC-flyx.md](SPEC-flyx.md).
 - **Varianten** (`varianten`, seit 14.10.2026): Unter dem Eintrag steht eine Auswahl „Laden mit“ bzw. „Starten mit“,
   solange er aus ist; der Bedarf darunter wechselt mit. Ornith Q4: 256K Kontext (Standard, 26,5 GiB) oder 32K
   (22,5 GiB, gemessen). Strata: seit 01.11.2026 **Q4 als Standard** (belegt 35,8 statt 44,9 GiB Arbeitsspeicher,

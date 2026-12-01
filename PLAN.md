@@ -3604,6 +3604,34 @@ das ist ok.“ Spec [SPEC-video-hochrechnen.md](SPEC-video-hochrechnen.md), drei
   als Test A (andere Nummer): Wie stark das Gesicht jünger wird, schwankt mit der Variationsnummer.
 - **Offen:** längere Clips (10 s) erst nach Messung; Variation bei schwankendem Gesicht nutzen.
 
+## DeepSeek V4.1 Flash über Strata-DeepSeek: 2,25 bpw (29.10.2026) und ISTA-DAS Coder (05.11.2026)
+
+Auftrag Sascha. Eigene Strata-Installation `C:\LLM\runtimes\Strata-DeepSeek` (Daten `…\Strata-DeepSeek-data`), Port 8104,
+**nicht** in der Zentrale eingetragen (kein Platz-Tor: belegt beide 3090 und fast den ganzen RAM – vorher nichts anderes
+starten). Das Qwen-Strata (8095) ist davon unberührt.
+- **29.10.2026, volles Modell ISTA-DAS 2,25 bpw** (IQ2_XS, 384 Experten, `C:\LLM\models\DeepSeek-V4.1-Flash-ISTA`, 145 GB +
+  Engram 110,6 GB + Drafter + Bildteil), Strata 0.2.7.1, Engine 0.1.52: Schreiben 13,5 (kalt) bis 21 Token/s, Einlesen
+  ~450–500 Token/s (50K Prompt in 113 s). Messdateien `Projekte\Lokale-Wissensextraktion\nachweise\2026-10-29-deepseek`.
+- **05.11.2026, ISTA-DAS Coder** (192 von 384 Experten, auf Code/Agenten beschnitten, `ISTA-DASLab/…-Coder-GGUF` @ `0b1d5da5`):
+  nur die 5 IQ2_XXS-Dateien geladen (72,1 GB, SHA-256 geprüft) nach `C:\LLM\models\DeepSeek-V4.1-Flash-ISTA-Coder\IQ2_XXS`;
+  Engram, Drafter und `mmproj-BF16.gguf` als **Hardlinks** auf die 2,25-Dateien (Strata akzeptiert das alte Engram
+  `eb19f30d…` neben dem umgeschriebenen `3dac4c54…`, `setup.py` `DSV41_SHA_ALSO`). Code per `git checkout v0.2.11`,
+  `setup.py --family deepseek41 --model ISTA-DAS-Coder --gguf-dir … --gpus 0,1 --vision yes --port 8104 --yes --no-start`;
+  das Setup behielt die vorhandene Engine 0.1.52 – Engine 0.1.57 (Release-Paket, SHA-256 + Manifest geprüft) von Hand in
+  `engine-dsv41\0.1.57-windows-x86_64-cuda-cuda13` und in `strata-deepseek-v4.1-flash-ista-das-coder.json` eingetragen
+  (Vorlage vorher gesichert). 128K Kontext, `--tp 2`, Bilder an. Start: `run-deepseek-v4.1-flash-ista-das-coder.bat`.
+- **Gemessen (05.11.2026):** bereit nach 24 s; Engine 46,7 GB RAM (frei danach 0,2 GiB), Karten 22,7/23,9 GB, 3.536 Experten
+  auf den Karten, 4.528 auf dem Prozessor. Kurze Antworten 20–23 Token/s. Langer Code-Auftrag (Hühnerhof, Three.js):
+  32.768 Token in 18,7 min (29,3 Token/s, an der Antwortgrenze der Chat-Oberfläche abgeschnitten), Fortsetzung 11.771 Token
+  mit 38,4 Token/s, Einlesen 33K Token mit 619 Token/s; Spitzen ~57 Token/s; Drafter 88 % angenommen. Engpass ist der
+  Prozessor (97 %, Karten 36 %, SSD 1,9 MB/s) – mehr RAM brächte kaum etwas, nur mehr Grafikspeicher.
+- **Qualität:** Antwortet auf Deutsch teils englisch und nennt sich „ChatGPT“ (Beschneidung trifft Mehrsprachigkeit am
+  stärksten). Der Hühnerhof (`Arbeitsmaterial\3D-Coder-Test\chicken-farm\`) lief nicht: `0fff2d9` statt `0xfff2d9`
+  (Syntaxfehler, leere Seite) und die Hühner nie mit `scene.add` in die Szene gesetzt. Mit dem ersten Fehler behoben
+  (`_korrigiert.html`) stimmige Szene mit Tag/Nacht und Eiern, aber ohne Hühner. Selbstkorrektur noch nicht getestet.
+- **Offen:** Coder seine Fehler selbst finden lassen; ggf. als DSH-Anbieter (Agent mit Werkzeugen) testen. Der alte
+  2,25-Start `run-deepseek-v4.1-flash-ist-das-2.25bpw.bat` steht noch auf drei Karten (3080) und Engine 0.1.52.
+
 ## Flash-Next Q4 v3.1 (Unsloth Dynamic v3.1) als Testvariante (06.11.2026)
 
 Anlass: Unsloth hat am 04.11.2026 die Quants neu gebaut („Dynamic v3.1“) und das Engram (n-gram-Tabelle, 51B) als eigene
@@ -3747,6 +3775,16 @@ Testen“, danach „Es lohnt auf jeden Fall ein Eintrag … Den kannst Du schon
     aus dem Plan, nur das Schiff. Lila Stich nur durch farbige Bühnenlichter (nicht im GLB). Gesamt ~11 min.
   - Arena-Vergleich von Sascha (gleiches Motiv): Gemini 4 Argon high am feinsten (aber Hals als Plattentreppe, Export
     OBJ), Claude Haiku 5.5 max mit falsch sitzenden Gondeln. Flash-Next liegt dazwischen.
+  - **QoDuck (vermutlich Qwen 4, Cloud-Test in Alibabas Qoder, 09.11.2026, von Sascha ausgeführt):** gleicher Prompt
+    und Systemprompt in einer Nachricht. Die Seite lädt ohne einen Konsolenfehler; der Export im Browser liefert eine
+    gültige GLB (glTF 2.0, 674 KB, 57 Knoten, 54 Meshes, 10 Materialien, kein NaN, auf den Ursprung gesetzt,
+    12 × 8,5 × 26,5 Einheiten, nur das Schiff). Die Bedienung ist die beste der Reihe (Ansichten, Drahtgitter, Licht-
+    und Leucht-Regler, Dreieckszahl). Die Form ist als Enterprise erkennbar (Untertasse mit Kuppeln, Hals nach vorn
+    geneigt, Gondeln so lang wie die Untertasse, rote Kappen). In neutralen Ansichten aus der GLB zeigen sich aber
+    Fehler: Hals und beide Pylone berühren den Rumpf nicht (Spalt 0,25–0,45 Einheiten); die Pylone neigen sich nach
+    vorn statt nach hinten. Der Rumpf ist zu dick und zu lang, hinten breiter statt schmaler und reicht fast bis
+    unter die Mitte der Untertasse. Gelb wirkt er nur durch das gelbe Hauptlicht der Seite; das Material ist
+    hellgrau. Dateien liegen bei Sascha (`Documents\Qoder\2026-11-09\…`, GLB in „Downloads“).
   - Lehre: Der kleine Coder kann bauen, wenn jemand anderes die Raumaufteilung vorgibt – Planen ist der teure Teil
     (9 von 11 min). Bild als Vorlage für den Planer (Strata kann Bilder) wäre der nächste Versuch.
 - **Offen:** GLB in Blender/Godot importieren (nur im Browser geprüft); Bild als Vorlage beim Planen.
@@ -3838,6 +3876,79 @@ Entscheidungen „Dunkel lassen“, „Diktat später“, Bau-Go „Ja, bauen“
   und war danach 8 von 8 Mal grün: Wackeltest, offen. Die Suite belegt mit `test_abnahme_prompts.py` selbst Port 3897;
   ein Abnahme-Harness deshalb vor jedem Suite-Lauf stoppen. Log: SPEC-prompts-arbeitsflaeche-REVIEW-LOG.md, Act 3.
 
+## Genauigkeit (CFG) für Bilder: Feld „Genauigkeit“ und „Vermeiden“ (12.11.2026, Stufe 3x)
+
+- **Anlass (Sascha):** „Teilweise werden die Prompts nicht richtig umgesetzt.“ Befund bei der Suche nach der Ursache:
+  Das Studio rechnet Bilder seit der Übernahme aus 2Wild mit **CFG 1** (`studio.cfg` in `werkstatt\config.json`,
+  nie gemessen). Bei CFG 1 überspringt ComfyUI den Negativtext ganz (`comfy/samplers.py`), das Feld „Vermeiden“ war
+  deshalb am 24.09.2026 entfernt worden. Turbo (Bilder) und alle Videos führen mit `BasicGuider` ohnehin nur den
+  positiven Text. Dazu kommt: Der Prompt-Enhancer ersetzt den Wunsch und erfindet Details (STUDIO.md, Abschnitt 3),
+  und nichts prüft das Ergebnis gegen den Prompt.
+- **Entscheidung Sascha (12.11.2026):** keine Kopie der App, sondern „Feld + Testreihe“: ein optionales Feld
+  „Genauigkeit (CFG)“ mit dem früheren „Vermeiden“ im Neu-Formular (leer = exakt wie bisher) und eine fertige
+  Vergleichsreihe CFG 1 / 2,5 / 4 mit gleichen Nummern ins neue Projekt „CFG-Test“. Alte Aufträge und „Nochmal“
+  bleiben unverändert.
+- **Gebaut:** `cfg` und `negativ` waren schon immer Auftragsfelder von `erzeugen` und stehen in der Begleitdatei –
+  neu sind nur das Formular und die Schätzung. `index.html`: Block `st-genau-feld` mit `st-cfg` (Zahl 1–20,
+  Schritt 0,5, Platzhalter „leer = wie bisher“) und `st-negativ-feld`/`st-negativ` (Text, 2000 Zeichen).
+  `studio.js`: Feld sichtbar bei Neu, Bearbeiten und Verbessern ohne Turbo; „Vermeiden“ erst ab CFG über 1;
+  ausgeblendet bei Videos, Turbo, Pose, schnellem Freistellen, 3D-Modell und beim Freistellen mit Qwen (dort ist der
+  Negativtext fest leer). `erstellen` schickt `cfg` nur, wenn das Feld sichtbar und ein Wert eingetragen ist
+  (leer löscht auch einen Wert aus „Mit Änderungen“), `negativ` nur ab CFG über 1. „Mit Änderungen“ füllt beide,
+  Großansicht und Bibliothek zeigen sie („· CFG x“).
+- **Zeitschätzung:** `cfg_wirkt(a)` (kein Turbo und CFG über 1) verdoppelt `_erwartet_qwen` und hängt `cfg` als
+  sechstes Teil an `zeit_gruppe` bzw. `zeitGruppe` – CFG-Aufträge lernen getrennt nach. Die Korrekturen werden aus den
+  gespeicherten Aufträgen neu berechnet, es gibt keine persisted Schlüssel, die brechen könnten.
+- **Skill:** `studio.py bild/bearbeiten/verbessern … --cfg 2,5 --vermeiden "…"`; `--cfg` mit Turbo und `--vermeiden`
+  ohne `--cfg` über 1 brechen mit einer Erklärung ab (`bild_stufe`). SKILL.md und STUDIO.md nachgetragen.
+- **Tests:** neue Klasse `Genauigkeit` in `werkstatt\tests\test_studio.py` (Graph mit CFG 2,5 und Negativtext,
+  Turbo führt weiter ohne CFG, Auftrag ohne Angabe wie bisher, CFG 0 = nicht gesetzt, −1 und 21 → 400, Videos
+  behalten `cfg: null` und `negativ: ''`, Schätzung verdoppelt und eigene Gruppe). Vier bestehende
+  `zeit_gruppe`-Erwartungen auf den sechs Teil Schlüssel angepasst. Suite 515 OK (1 übersprungen), Zentrale 194 OK.
+- **Browser geprüft (12.11.2026, ego-browser):** Neu/Standard leer → „etwa 20 s je Bild“; CFG 4 → „etwa 35 s“ plus
+  Hinweis und sichtbares „Vermeiden“; CFG 1 → „Vermeiden“ aus; Turbo → Feld aus, Schätzung unverändert;
+  Verbessern mit CFG 2,5 → 10 auf 20 s; Freistellen mit Qwen, Pose und Video → Feld aus. Formular danach wieder
+  auf Neu/Max/leer.
+- **Nebenbefund Neustart:** Die Werkstatt wurde um 12:10:44 neu gestartet, während zwei Video-Aufträge in ComfyUI
+  lagen. Sie hat beide neu übernommen und fertig gerechnet; die erste Übergabe eines Jobs lief in ComfyUI weiter und
+  schrieb eine zusätzliche Datei (`Video_00015_.mp4`). Lehre: vor einem Neustart `GET /api/studio` → `auftraege`
+  prüfen (`zustand` `wartet`/`laeuft`), **nicht** `/api/stand` – das ist die Transkriptions-Warteschlange.
+  Gelöscht wird nichts ohne Saschas Wunsch.
+- **Messreihe (12.11.2026, Projekt „CFG-Test“, 10 Bilder, 1328², Standard, gleiche Nummer je Prompt):** Apfelreihe /
+  Schild / Praxisecke je CFG 1 / 2,5 / 4, dazu Praxisecke CFG 4 mit „Vermeiden“. Rechenzeit CFG 1 ≈ 17–21 s,
+  CFG 2,5/4 ≈ 30–32 s (Verdopplung bestätigt). Treue: Apfelreihe (3 Äpfel rot/grün/gelb, Löffel links, Serviette rechts)
+  und Schild („PRAXIS OS“ / „Raum 12“) bei allen CFG voll treu; Praxisecke liefert bei allen CFG ein voll bestücktes
+  Regal (6–7 Handtücher statt drei), Rest (Positionen, Licht, Ausschlüsse) treu. „Vermeiden“ hatte in dieser Reihe
+  nichts zu entfernen (die verbotenen Dinge fehlten schon bei CFG 1). **Lehre:** CFG ist kein Garant für exakte
+  Stückzahlen; ein Gewinn bei Prompttreue oder Ausschlüssen ist damit nicht nachgewiesen. „Vermeiden“ wird ab CFG
+  über 1 technisch berücksichtigt; seine zuverlässige Ausschlusswirkung bleibt offen. Tabelle in STUDIO.md,
+  „Genauigkeit (CFG) im Detail“ (Aussage nach Prüfung am 12.11.2026 korrigiert).
+
+### Nachprüfung und Korrekturen (12.11.2026, Auftrag Sascha)
+
+- **Skill-Aufruf:** `--cfg 2,5` scheiterte am Python-Zahlparser. `dezimalzahl` in
+  `Skills\aktiv\bild-video-studio\scripts\studio.py` akzeptiert jetzt Komma und Punkt, bei `bild`, `bearbeiten`
+  und `verbessern`. Die Sperren für Turbo sowie Negativtext ohne CFG über 1 bleiben bestehen.
+- **Formular:** `formMerken` speichert CFG und Negativtext, `formEinrichten` stellt beide vor der ersten Anpassung
+  wieder her; der Negativtext speichert auch bei alleiniger Änderung sofort. Ein leerer CFG-Wert bleibt leer.
+  Bei Turbo/Videos gehen die ausgeblendeten Werte weiterhin nicht in den Auftrag.
+- **Qualitätsaussage:** Oberfläche, Skripthilfe, STUDIO.md und Skill unterscheiden stärkere Textführung von
+  belegter Prompttreue. Die vorhandene Messreihe belegt keinen Qualitätsgewinn; die wirksame Einbindung des
+  Negativtextes garantiert keine zuverlässigen Ausschlüsse. Neue Qualitätsmessungen wurden nicht durchgeführt.
+- **Parallel-Anzeige:** `bildvideo.js` zählt nur erreichbare Prozesse (`comfy`, `weitere[].an`), nicht alle
+  konfigurierten. Der ausgeschaltete Prozess 3 führt deshalb nicht mehr zur Aufforderung, drei Prozesse zu starten.
+  Die Bereitschaft berücksichtigt auch den Fall, dass nur ein weiterer Prozess erreichbar ist. Die Aussage zur
+  möglichen Parallelität setzt genügend freien Grafikspeicher voraus.
+- **Geprüft:** Zentrale 194 Tests OK; Werkstatt 515 Tests, davon 1 übersprungen, keine Fehler (vorhandene
+  ResourceWarnings außerhalb dieser Änderung). Zusätzlich 10 isolierte CLI-Fälle (beide Dezimaltrennzeichen für
+  alle drei Befehle, Turbo-/Negativtext-Sperren, ungültige Zahlen), 8 Zustandsfälle der Parallel-Anzeige und
+  JavaScript-Syntaxprüfung. Im echten Browser: CFG/Negativtext nach Neuladen, alleinige Negativtextänderung,
+  leerer CFG-Wert, Turbo nach Neuladen, Wechsel Bild/Video; Auftragsdaten für CFG 2,5 / 1 / leer / Turbo vor dem
+  Versand abgefangen und geprüft. Live-Anzeige: „Bis zu zwei Aufträge“. Keine neuen Medienaufträge, kein Neustart
+  erforderlich; die statischen Dateien werden beim Neuladen direkt vom Datenträger ausgeliefert.
+- **Dokumentation:** STUDIO.md sowie `bild-video-studio` (`SKILL.md`, `scripts\studio.py`,
+  `references\webseiten.md`) nachgeführt. Kein Commit oder Push.
+
 ## Edge0-145B als Zentrale-Eintrag (14.11.2026)
 
 Anlass: Video „Edge0-145B … runs on 1 GPU“ (Shaown Ships AI). Edge0 ist ein Umbau von Qwen3.8 Flash-Next zu einem
@@ -3866,7 +3977,7 @@ Strata-Abspaltung `edge0-strata`. Sascha: „Ja, planen“, „Ja, laden“, „
 - **Vergleich:** Flash-Next auf beiden Karten schreibt etwa doppelt so schnell (Q4 v3.1 88,7 Token/s, IQ3_XXS 115–117,
   Einlesen 2.000–3.900 Token/s). Edge0 lässt zwar die zweite Karte frei, belegt aber fast den ganzen Arbeitsspeicher –
   neben einem Studio-Video wird es eng. Die Herstellerwerte (RTX 4090: 70 Token/s Chat, 92 Agent) erreicht die 3090
-  nicht. Qualität (Coding, Agentenarbeit über DSH) noch nicht verglichen.
+  nicht. Qualität: ein erster Coding-Vergleich unten („Pac-Man-Vergleich“); Agentenarbeit über DSH noch offen.
 - **Bildteil-Test** (Wunsch Sascha): Flash-Nexts `mmproj-Qwen3.8-Flash-Next-BF16.gguf` liefert Vektoren der Breite 2560 –
   wie Edge0 (beide `qwen4exp`). Mit Abschnitt `vision` in der Einstellung (Strata's `strata-vision.exe` als Kopie in
   `C:\LLM\runtimes\Edge0\vision-test\`, damit die Zentrale sie nicht Flash-Next zuordnet; auf der CPU, weil die FE voll
@@ -3907,9 +4018,38 @@ Strata-Abspaltung `edge0-strata`. Sascha: „Ja, planen“, „Ja, laden“, „
     (`…-2gpu-128k.json`, `…-hilfskarte-128k.json`) und Protokolle liegen in `C:\LLM\runtimes\Edge0\`.
   - **Antwort auf Saschas Frage:** Ja, auf beiden Karten fiele der RAM-Bedarf deutlich (26 bzw. 12 statt 36–46 GiB) –
     mit Engine 0.1.55 läuft aber keine Zwei-Karten-Art. Heute spart nur der Sparmodus (~10 GiB, jetzt Standard).
+- **Pac-Man-Vergleich** (Sascha: ob Edge0 auf einer Karte „ein etwas leistungsstärkeres Modell“ ist). Saschas
+  einfacher Prompt „Build me a pac-man game that works in the browser. Make it look high quality.“, Sampling der
+  Modellkarte (beide Server ohne eigene Werte: Temperatur 1,0, top_p 0,95, top_k 20), Seed 7, `max_tokens` 65.536,
+  je ein Lauf über die Zentrale (`nachweise\2026-11-14-edge0\pacman\`, Skript `pacman_edge0.py`, Befunde in
+  `ergebnisse.jsonl`). Ein erster Lauf von Edge0 mit Temperatur 0,6 geriet beim Überlegen in eine Schleife und wurde abgebrochen.
+
+  | | Edge0 (FE, RAM sparen) | Flash-Next Q4 v3.1 + Engram Q8 (beide Karten) |
+  |---|---|---|
+  | Dauer, Tempo | 21 min, 62.017 Token, 49 Token/s | 10,5 min, 62.603 Token, 99 Token/s |
+  | wie geliefert | startet nicht (fehlende Klammer) | friert beim ersten Wandkontakt ein (`DIRV[e.dir]` statt `DIRV(e.dir)`, 8 Stellen) |
+  | nach kleiner Korrektur | spielbar (Absturztest 3 × 300 s ok) | kein Absturz mehr, aber nicht spielbar: Figuren kommen von einer genauen Feldmitte nicht weg |
+  | Aussehen | Neon, zufälliges Labyrinth; Pac-Man nur als Keil (Bogen falsch herum) | sehr hochwertig: Original-Labyrinth, Automaten-Gehäuse, Seitenleisten |
+
+  Befund: Aussehen und Umfang sind bei Flash-Next deutlich besser (Saschas Eindruck, deckt sich mit der Prüfung);
+  lauffähig wird mit einer Kleinkorrektur nur Edge0, das dafür die doppelte Zeit braucht. Fehlerfrei war keins beim
+  ersten Versuch.
+
+  *Zweite Runde Flash-Next* (Sascha: mit einer Bitte um Fehlerbehebung „wird das Game funktionieren“; Skript
+  `pacman_nachbessern.py`): erster Auftrag + eigene Antwort + Fehlerbericht wie von einem Nutzer (was man sieht und die
+  Konsolenmeldung, keine Lösung). 10,3 min, 21.499 Token Eingabe, 61.088 Ausgabe, 98,5 Token/s. Das Modell hat die
+  Ursachen größtenteils richtig benannt. Ergebnis: kein Absturz mehr, die Figuren bewegen sich, die Geister verlassen
+  das Haus und jagen, Punkte und Leben zählen. **Neuer Fehler:** Beim Geradeauslaufen wird die Wand nie geprüft – ohne
+  Taste läuft Pac-Man nach 1,5 s links durch den Rand und kreist dann durch Reihe 26; mit Zufallstasten 20 von 20
+  Simulationen nach 0,2–28 s in einer Wand oder außerhalb des Feldes. Das Labyrinth ist jetzt aus Rechtecken erzeugt
+  statt des Originals. Geisterpunkte in beiden Runden 200/400/800/800 (Kette auf 3 begrenzt). Test im ausgeblendeten
+  Browser-Bereich nur mit eigenem Zeitgeber möglich (requestAnimationFrame liefert dort 0 Bilder/s).
+  Nur ein Lauf je Modell bei Temperatur 1,0 – Zufall spielt mit. Beim Laden von Flash-Next fehlten auf der Monitorkarte
+  83 MiB (Snagit Editor ~377 MiB; Sascha hat ihn geschlossen).
 - **Offen / Ideen:** Issue #205 beobachten und mit einer neuen Engine die Schichtaufteilung erneut testen;
   Herstelleroptionen aus `model.json` (`--pcie-mode dma`, `--pcie-frac 0.1`, `--pool-workers 24`) prüfen;
-  `--ple-io mmap` gegen `direct`; Qualitätsvergleich mit Flash-Next; Anbieter in DSH/Hermes erst danach.
+  `--ple-io mmap` gegen `direct`; weitere Qualitätsläufe (zweiter Seed, Agentenarbeit über DSH); Anbieter in
+  DSH/Hermes erst danach.
 
 ## Apex-35B als Testeintrag (18.11.2026)
 
@@ -4221,7 +4361,8 @@ Strata-Abspaltung `edge0-strata`. Sascha: „Ja, planen“, „Ja, laden“, „
   - **Nicht geprüft:** DSH-Agentenlauf, Dauerbetrieb, Genauigkeit; Bilder nur mit einem einfachen Testbild.
   - **Committet und auf GitHub gepusht am 25.11.2026 (Sascha: „Ja, einchecken“, „Ja, pushen“):** Zentrale-Code,
     Tests, `config.json`, Kopfzeile, Spec und Doku dieser Arbeit als Commit `5cc56f8` auf `main`. Bau-Worktree und Zweig
-    `bau/strata-zweite-installation` bestehen noch.
+    `bau/strata-zweite-installation` sind am 25.11.2026 entfernt (Sascha: „ja bauworktree entfernen“; vorher
+    geprüft, dass dort nichts lag, was auf `main` fehlt).
   - **Lehre aus diesem Lauf:** Zeit kostete vor allem das Setup der neuen Strata-Fassung (Abschottung gegen das
     Einsammeln alter Modelldateien) und der Drafter, den das Setup trotz `--drafter dflash2` nicht lädt
     (`strata.py drafting fetch`). Der Bau selbst ging in einem Stück. Keine Änderung an Skills nötig.
@@ -4236,6 +4377,610 @@ Strata-Abspaltung `edge0-strata`. Sascha: „Ja, planen“, „Ja, laden“, „
   Modellstart) bei 1280, 1000, 800 und 480 px, dazu Chat-Reiter und ein kurzer Text: nichts überdeckt sich, kein
   Querlauf, bei 1280 px bleibt die Kopfzeile gleich hoch, ohne Aktion sieht alles aus wie vorher. Kein Neustart der
   Zentrale nötig (Seite neu laden).
+
+## Flash-Next UD-Q4_K_XL gegen UD-IQ4_XS gemessen (25.11.2026)
+
+- **Anlass:** Saschas Frage nach +64 GB DDR5 und größeren Quantisierungen, dann „Ja, laden und messen“: mit den
+  jetzigen 64 GB prüfen, was die größere Unsloth-Fassung kostet.
+- **Geladen:** UD-Q4_K_XL (v3.1, Hugging Face Revision `f5d175de…`), Teile 1–3 nach
+  `C:\LLM\models\Qwen3.8-Flash-Next\UD-Q4_K_XL-v3.1\UD-Q4_K_XL`, Teil 4 (Engram IQ4_NL) als Hardlink auf den
+  gleichen Teil von UD-IQ4_XS; alle SHA-256 geprüft. Teile 1–3 sind 82,5 GB statt 64,9 GB. Dazu
+  `UD-Q4_K_XL-v3.1-Q8engram` (Hardlinks: Teile 1–3 Q4_K_XL, Teil 4 = Engram Q8 wie beim Standard).
+- **Eingerichtet** nur in Strata 0.2.21 (abgeschottet mit `STRATA_SETTINGS_FILE`/`--data-dir`): Pack
+  `Strata-0.2.21-data\packs\unsloth-ud-q4_k_xl`, Einstellung `strata-unsloth-ud-q4_k_xl-q8engram-2gpu-128k.json`
+  (Port 8112, sonst wie `q4-v31-q8-s21`: MTP, 128K, Bilder, `--resident-budget-gib 45`). **Nicht in der Zentrale.**
+- **Gemessen, gleicher Tag, gleiches Skript** (Temperatur 0, ohne Denken, 700 Token, Median aus 3 Runden; Engine
+  0.1.67, MTP, Engram Q8, beide Karten):
+
+  | | Geschichte | Code | 32K-Dokument schreiben | 32K einlesen | RAM frei nach Laden |
+  |---|---|---|---|---|---|
+  | UD-IQ4_XS (jetziger Standard) | 94,9 | 121,8 | 101,9 | 2.146 | 14,1 GiB |
+  | UD-Q4_K_XL | 66,5 | 74,5 | 71,0 | 1.638 | 3,5 GiB |
+
+  Q4_K_XL ist beim Schreiben 30–39 % und beim Einlesen 24 % langsamer; der Arbeitsspeicher ist fast voll (danach
+  2,7 GiB frei). Ursache: rund 17 GB mehr Expertengewichte, von denen weniger auf die Karten und in den RAM passen.
+  Bereit nach 40 s (IQ4_XS 33 s). Genauigkeit nicht verglichen.
+- **Einordnung:** Mit 64 GB lohnt Q4_K_XL nicht. Mit +64 GB RAM fiele der Engpass im Arbeitsspeicher weg, der
+  Abstand beim Schreiben würde kleiner, bliebe aber wegen der größeren Experten (mehr Lesen je Token) bestehen –
+  Schätzung, nicht gemessen.
+- Belege: `Projekte\Lokale-Wissensextraktion\nachweise\2026-11-24-strata-0221\q4kxl_s21.json` und
+  `q4iq4_s21_heute.json`. Zum Vergleich lief der Standard als Kopie `strata-vergleich-iq4-q8engram-8112.json`.
+- **Verschoben am 25.11.2026 (Sascha: „Nach Testmodelle“):** alles nach
+  `D:\LLM-lokal\Testmodelle\Qwen3.8-Flash-Next-UD-Q4_K_XL-v3.1` (Modellteile 1–4 mit SHA-256 auf D: geprüft, dann auf
+  C: entfernt; `download.log`, `erwartet.sha256`; Unterordner `strata-0.2.21` mit Pack, Einstellungen, Startskript und
+  Logs). Der Hybrid-Ordner bestand nur aus Hardlinks und ist entfernt; Standard-Dateien (UD-IQ4_XS, Engram Q8) unberührt.
+  Rund 112,8 GB auf D:. Nicht in der Zentrale.
+
+## Kleine Gesichter in Videos mit H3 nachrechnen: Probe (26.11.2026)
+
+- **Anlass:** Clipping zum Workflow „H3 FaceFix“ (PixelAILabs): kleine, verschmierte Gesichter in H3-Videos als
+  Ausschnitt neu rechnen. Das Studio konnte das nicht. Plan [SPEC-video-gesichter.md](SPEC-video-gesichter.md) (drei
+  Astra-Runden, Protokoll daneben), Probeskript von Codex Sol xhigh in `C:\Worktrees\gesicht-probe` (nicht im Repo,
+  **kein Einbau**). Nur Kernknoten von ComfyUI 0.37, Platz über `/api/platz` wie die Werkstatt.
+- **Verfahren:** SAM 3.1 sucht „face“ → Ausschnitt 768 × 768 um das Gesicht (2,5 × Gesichtshöhe, Bahn geglättet) →
+  H3 Ref2VA INT8 mit acc8-LoRA, leerer Prompt, Originalton als Führung (`MiniMaxH3AddGuide`), neu ab σ 0,92 (S92,
+  8 Schritte) oder 0,80 (S80, 4 Schritte) → weich zurückgesetzt. Außerhalb der Maske bleibt jedes Pixel gleich, die
+  Tonpakete sind bitgleich (MD5 geprüft).
+- **Läufe** (warm, ComfyUI Prozess 1, Modell FE, Text-Encoder/VAE Suprim):
+
+  | Lauf | Clip | Porträt | Sigmas | H3 | Spitze FE / Suprim | Ergebnis |
+  |---|---|---|---|---|---|---|
+  | L1 | A `Werkstatt-Abnahme/Video_00017_` (ohne Sprache, Frau links ~50 px) | ohne | S92 | 136 s (mit Laden) | 23.758 / 9.360 MiB | schärfer, aber andere, jüngere Frau, **redet** |
+  | L2 | B `Gesicht-Test/Video_00001_` (aus Porträt `Bild_00027_`, Gesicht 18–39 px, zerlaufen) | mit | S92 | 133 s | 23.230 / 9.970 MiB | **klar besser**, ähnlich zum Porträt |
+  | L3 | B | ohne | S92 | 97 s | 23.102 / 9.362 MiB | sauber, aber eine andere Frau |
+  | L4 | B | mit | S80 | 62 s | 23.230 / 10.002 MiB | behebt zu wenig, Fehler bleiben sichtbar |
+
+  Ein Gesicht in 5 s von Finden bis Datei (L2): Finden 32 s, Ausschnitt 8 s, H3 141 s, Zurücksetzen 38 s ≈ 3,7 min.
+- **Befund Clip B:** Das Original hat ein zerlaufenes Gesicht (Augen verschmiert, Mund gespalten, bei 1× sichtbar).
+  L2 zeigt über die ganze Länge ein stimmiges Gesicht mit Augen, Brauen und Lächeln, ruhiger als das Original
+  (Bild-zu-Bild-Änderung im Gesicht 9,1 statt 11,7), ohne sichtbare Naht (Bildfolgen 55–61 und 96–107 geprüft).
+  L3 ist ebenso sauber, aber schmaler im Gesicht und weniger wie das Porträt: **Das Porträt bringt die Ähnlichkeit**
+  (Wertung L2 gegen L3). VAE-Rundlauf (bleibt zerlaufen) und Schärfung (verstärkt die Fehler) helfen nicht.
+  Lippenschluss: zweites b in „blei-b-en“ bei Bild 58 (im Ton belegt: Einbruch auf −20 dB). In L2 und L3 schließt der
+  Mund genau bei Bild 58, im Original ist das nur knapp zu erkennen.
+- **Befund Clip A:** L1 ist schärfer, macht aus der Frau Ende 30 aber eine jüngere, andere Frau. Außerdem bleibt
+  im Original ihr Mund die ganzen 5 s zu, bei H3 bewegt er sich von Bild 6 bis 96 wie beim Sprechen. H3 liest das
+  Raumgemurmel im Führungston als Sprache. **Fällt durch.**
+- **Freigaberegel:** L2 erfüllt sie: bei 1× klar besser als Original, Schärfung und VAE-Rundlauf, die Frau aus dem
+  Porträt, keine Naht oder kein Flackern gesehen, Wirksamkeit 124/124 Bilder, Lippenschluss ±0, warm unter 5 min.
+  Vorbehalte: nur eine Nummer und der günstige Fall (Clip aus demselben Porträt); das Video ist nur in Bildfolgen
+  geprüft, nicht laufend; ohne Porträt kommt ein fremdes Gesicht heraus.
+- **Korrektur am Probeskript:** Beim Zurücksetzen verglich die Tonprüfung die Kopfangabe der Tondauer. Das Studio-MP4
+  rundet sie auf 1 ms (165.344 statt der tatsächlichen 165.334 Samples), das ergab einen Fehlalarm. Jetzt wird das
+  Ende der Tonpakete verglichen (20 Tests grün).
+- **Ablage:** `Arbeitsmaterial\Studio\Gesicht-Test\Video_00001_\` (Clip B, L2–L4, `vergleich\vergleich.mp4` mit sechs
+  Fassungen A–F, Schlüssel in `schluessel.json`) und `…\Video_00017_\` (Clip A, L1).
+- **Offen (Saschas Wahl):** verdeckte Wahl im Vergleichsvideo; bei Ja eine Einbau-Spec mit zweiter Nummer, nur mit
+  Porträt, und für Clips, in denen die Person nicht spricht, Stille als Führungston (ungetestet; Lehre aus L1).
+
+## Schalter „Gesicht verbessern“: gebaut, Abnahme offen (26.11.2026)
+
+- **Auftrag (Sascha):** „bau einfach einen schalter ein.“ Gebaut wurde ohne zweite Nummer vorab. Spec
+  [SPEC-video-gesichter-einbau.md](SPEC-video-gesichter-einbau.md) nach drei Astra-Runden eingefroren; Protokoll und
+  Bauurteil in `SPEC-video-gesichter-einbau-REVIEW-LOG.md`.
+- **Bau:** Codex Sol xhigh im Worktree `C:\Worktrees\ki-zentrale-gesicht` (26 min, keine Korrekturrunde). Diff gelesen,
+  per `git apply` in den Hauptordner übernommen. Neue Art `video_gesicht`, Werkzeug `werkstatt\gesicht_werkzeug.py`
+  (ComfyUI-venv), `studio.video.gesicht` in der Konfiguration, Häkchen bei „Aus Bild“/„Mit Referenz“, Knopf in der
+  Großansicht. Claude hat danach den Hinweistext des Knopfs angepasst. Skill: `studio.py gesicht <video> [--variation n]`,
+  `video … --gesicht`, Feld `gesicht` in `status`.
+- **Geprüft ohne Grafikkarte:** Werkstatt-Tests 557 (1 Fehler: Port 3897 belegt, Umgebung wie in der Basis), Zentrale 213,
+  Werkzeug 11 im ComfyUI-venv, gezielt 175. Werkstatt neu gestartet (vorher nichts in Arbeit), meldet
+  `gesicht_verfuegbar`. Der Server-Prüfer nimmt Clip B und `Lippen-Test/Video_00001_` an und lehnt Video aus Text,
+  weitergeführt, Zeitlupe, Hochgerechnet und 3D-Vorschau mit dem passenden Satz ab. In der Oberfläche erscheint das
+  Häkchen nur bei „Aus Bild“/„Mit Referenz“ und ist bei 8 s aus (mit Grund). Der Knopf ist bei Clip B aktiv, bei einem
+  Video aus Text aus; keine Konsolenfehler.
+- **Offen:** Abnahme 2–6 am echten Studio (etwa 25–30 min Grafikkarte) nach Saschas Freigabe, dann STUDIO.md, SKILL.md,
+  README. Nichts committet.
+
+## Lippen-Test: Sprecherangabe im Prompt (26.11.2026)
+
+- **Anlass:** Sascha: Bei Videos mit festem Satz kommt etwa die Hälfte nur als Stimme, der Mund bewegt sich nicht.
+  Der H3-Leitfaden (MiniMax, `VIDEO_PROMPT_WRITING_GUIDE_base_en.md`) bindet Gesprochenes an einen Sprecher
+  („… (S1) says: `<d>[English] …</d>`“); Saschas 51 Aufträge (Video aus Bild, 768 × 1344, „Schnell beste“) schreiben
+  `Say: <d>…</d>` oder `<d>…</d>` ohne Sprecher und Sprachkennung.
+- **Test** (Projekt „Lippen-Test“, Startbild `Trainings-App saschahauser\Bild_00002_.png`, gleicher Satz, gleiche
+  Einstellungen wie Saschas Aufträge, Nummern 101 und 102, je ~3,7 min): `Video_00001_`/`_00004_` in Saschas Form,
+  `Video_00002_`/`_00003_` in Leitfaden-Form mit „(S1)“, `[English]` und „Her lips move in sync with every word.“
+  Dazu (Saschas „ja“) `Video_00005_`/`_00006_` nur mit `<d>…</d>`, ohne „Say:“ und ohne Sprecher (je ~3,8 min).
+- **Ergebnis:** Mund bewegt sich 6 von 6 mit der Stimme, in allen drei Formen (Gesicht per OpenCV verfolgt,
+  Mundstreifen alle 6 Bilder; Whisper hört bei `_00005_`/`_00006_` den ganzen Satz). Die Vermutung „ohne Sprecher legt
+  das Modell den Satz als Stimme aus dem Off darüber“ trifft hier nicht zu: Bei einer Person in Nahaufnahme ist der
+  Sprecher auch ohne Angabe klar.
+  Die Leitfaden-Form bringt keinen Gewinn, aber Nebenwirkungen: „zoom out“ 2 von 2 nicht befolgt (102 zoomt hinein),
+  bei 101 wechselt die Kleidung zum Blazer und das Haar zerfließt. Ältere Studio-Videos mit genanntem Sprecher:
+  6 von 6 Nahaufnahmen und 15 von 15 Halbnah mit Mundbewegung.
+- **Entscheidung:** Keine automatische Ergänzung in der Werkstatt (Saschas Frage „vorsichtshalber einbauen?“): sie
+  schadet hier mehr als sie nützt. STUDIO.md und Skill: keine Lippen-Sätze, kein „(S1)“; den Sprecher nennen, wenn mehr
+  als eine Person im Bild ist. Der Hinweis „Wer spricht?“ für die Sprechtext-Hilfe ist geprüft und vorerst nicht
+  aufgenommen (er würde bei der häufigsten Form ohne belegten Nutzen jedes Mal anschlagen;
+  SPEC-studio-sprechtext.md, „Offen“).
+- **Offen:** Saschas 50/50 bleibt unerklärt; es trat mit seinen eigenen Startbildern (Fotos) auf, nicht mit unserem.
+  Die Videos dieser 49 Aufträge liegen nicht mehr im Studio und lassen sich nicht nachmessen. Für kleine Gesichter
+  könnte die Gesichtsreparatur (Abschnitt davor) den Mund nachträglich zur Stimme bewegen.
+
+## Inkling 2 Mini über Strata, Testinstallation auf 0.2.22 (26.11.2026)
+
+- **Auftrag:** Anlass Video Renairisu (Inkling auf 2× Tesla P100). Sascha: Weg „Strata 0.2.21“, dann „Schau mal ob wir
+  auch die neueste Strata version haben … ja SQ-20 laden“ und „Ja, auf 0.2.22 heben“.
+- **Testinstallation auf 0.2.22:** Der Ordner heißt weiter `C:\LLM\runtimes\Strata-0.2.21` (sonst brechen die Pfade
+  der Zentrale), der Git-Klon steht jetzt auf Tag v0.2.22 (`b28ca95e3`). `setup.py --update` lief abgeschottet
+  (`STRATA_SETTINGS_FILE`, `--data-dir`, dazu `STRATA_UPDATE_PULLED=1`, weil auf einem festen Tag kein `git pull` geht)
+  und brachte die Pakete, aber keine neue Engine (Mindestversion im Setup 0.1.46). Engine 0.1.69 über Stratas eigene
+  `update_installed_engine` mit Mindestversion 0.1.69 geholt (signierter Feed, `verify_engine_archive`); 0.1.67 liegt in
+  `terminal\engine\.previous`, Rückweg `setup.py --rollback-engine`. Alle Laufkonfigurationen vorher/nachher
+  byte-gleich. Wichtig in 0.2.22: Flash-Next mit MTP nimmt wieder das Sampling der Modellkarte (#7070; seit 0.2.20 lief
+  jede Anfrage ohne eigenes Sampling greedy, das betraf die s21-Wahlen); für Inkling Denkstufe aus der Konfiguration
+  (#7035), Claude Codes 31.999 Denk-Token auf 8.192 begrenzt (#7133), Bilder über 0,8 MP verkleinert (#7043),
+  Zwei-Karten-Fix (#7093), Werkzeugname in Werkzeug-Antworten (#7051).
+- **Nicht geprüft:** Die Flash-Next-Wahlen `q4-v31-q8-s21`/`-256k` sind mit Engine 0.1.69 noch nicht gestartet (nur
+  33 GiB RAM frei, Prüfung 40). Die Engine selbst meldet `strata 0.1.69`. Die Wahlen heißen in der Zentrale weiter
+  „Strata 0.2.21 (neu, im Test)“, weil `test_varianten.py` die Namen genau vorgibt; dahinter läuft jetzt 0.2.22.
+- **Modell:** `C:\LLM\models\Inkling-2-Mini\` mit `Inkling-2-Mini-SQ-20.strata` (19.346.685.952 B) und
+  `Inkling-2-Mini-Vision.strata` (636.526.592 B) von huggingface.co/strata-engine/Inkling-2-Mini-Strata; SHA-256 gegen
+  `inkling_family.py` geprüft (in 0.2.21 und 0.2.22 gleich). SQ-20 ist Stratas Empfehlung für 24 GiB + 64 GB RAM.
+- **Engine:** `strata-inkling` 0.1.69 (419 MB, CUDA 13) vom Setup aus dem signierten Feed, Signatur und Probestart vom
+  Setup geprüft, abgeschottet in `Strata-0.2.21-data\components\shapes\inkling2\…` (`STRATA_COMPONENTS_DIR`; sonst
+  `%LOCALAPPDATA%\Strata\components`). Setup: `--family inkling-2-mini --model SQ-20 --gguf-dir C:\LLM\models\Inkling-2-Mini
+  --context 131072 --vision yes --gpu 0 --no-start --yes`. Tokenizer im Pack `Strata-0.2.21-data\packs\inkling-2-mini-sq-20`.
+- **Laufkonfigurationen:** `terminal\strata-inkling-2-mini-sq-20.json` (Port 8114, weil 8113 Apex MiniPlus gehört;
+  `exe` als fester Pfad statt `component:strata-inkling`, damit der Start nicht von `STRATA_COMPONENTS_DIR` abhängt;
+  `drafting: off`) und `…-sq-20-dspark.json` (`drafting: dspark`). Mit `auto` ließ Strata DSpark beim ersten Start aus.
+- **Gemessen** auf der FE (Monitor an der Suprim, nebenher nur 0,8 GiB ComfyUI-Grundlast ohne Auftrag; alle 3.072
+  Experten auf der Karte, Kontextspeicher teils im RAM). `tools\strata_bench.py` und drei lange Antworten (Temperatur 0,
+  ohne Denken, 700 Token, Median aus 3 Runden), Token/s:
+
+  | | ohne DSpark | mit DSpark |
+  |---|---|---|
+  | Chat schreiben (Bench) | 86,4 | 87,4 |
+  | Geschichte | 83,8 | 72,7 |
+  | Code | 83,2 | 100,3 |
+  | Schreiben nach 32K | 70,9 | 67,4 |
+  | Agenten-Runden schreiben | 80,6 | 75,1 |
+  | Agenten-Runde erstes Token (s) | 1,85 | 1,91 |
+  | Einlesen 4K / 16K | 2.426 / 2.290 | 2.343 / 2.220 |
+  | Einlesen 32K | 2.071 (Bench) | 31K in 18,4 s (Skript; ohne DSpark 18,1 s) |
+
+  Zum Vergleich: Flash-Next UD-IQ4_XS auf beiden Karten 94,9 / 121,8 / 101,9, Einlesen 2.146 (25.11.); DaisyRose 72–73
+  auf einer Karte; maya-ik2 laut Autor 128,7 ohne Drafter auf einer 3090 (UD-Q4_K_XL, kleiner als SQ-20).
+- **Deutsch und Bilder:** Geschichte und Zusammenfassung eines 31K-Auszugs aus PLAN.md in sauberem Deutsch und
+  inhaltlich richtig. Ein Bildschirmfoto der Zentrale (800 × 600) las es in 13,8 s (Bilder auf dem Prozessor), die
+  Modellnamen fast fehlerfrei.
+- **Zentrale:** Eintrag `inkling-2-mini` (Art `polystrata`, ohne Codeänderung: erkannt an Server-Skript plus
+  `--port 8114` und an `strata-inkling.exe`, getrennt von Flash-Next auf 8095), Varianten „ohne DSpark“ (Standard) und
+  „mit DSpark“, Bedarf 22.500 MiB (praktisch die FE), RAM-Prüfung 8 GiB (geschätzt). Über die Oberfläche gestartet:
+  bereit nach 8 s auf der FE, Belegung 21.966 MiB als „Inkling 2 Mini“, „Chat öffnen“ da, sauber beendet. Tests 213 OK.
+- **Lehre:** Mein erster Testserver außerhalb der Zentrale hielt einen Studio-Auftrag „Freistellen“ rund 5 min in der
+  Schlange (17:33–17:38), weil die FE als „Windows & Programme“ voll erschien. Neue Modelle künftig erst nach dem
+  Zentrale-Eintrag testen.
+- **DSH Desktop:** Anbieter `inkling-local` „Inkling 2 Mini – lokal (eine RTX 3090, 128K)“ in
+  `~\.dsh\profiles\desktop\cordis.patch.yml` (Port 8114, Modell `inkling-2-mini-sq-20`, maxTokens 26.214, Text und Bild);
+  DSH Desktop übernimmt ihn nach einem Neustart.
+- **DSH-Vergleich gegen DaisyRose (26.11.2026,** Sascha: „können wir gerne machen“, sofern ohne viel Arbeitsspeicher):
+  DSH headless mit eigenem DSH-Ordner, keine Websuche, keine Unteragenten; jedes Modell allein auf der FE, über die
+  Zentrale gestartet (Inkling „ohne DSpark“, DaisyRose Denkstufe mittel). Aufgaben „tarif“ und „recherche“ aus dem
+  Apex-Vergleich vom 18.11., dazu neu „rechnung“ (4 eingebaute Fehler, neue Funktion `offene_posten`, verdeckter Test
+  mit 6 Fällen, u. a. Sortieren nach Datum statt Datumstext).
+
+  | | Inkling 2 Mini SQ-20 | DaisyRose 27B Q4 | Apex-35B Q4 (18.11.) |
+  |---|---|---|---|
+  | Rechnung | alles richtig, 58 s, 12 Werkzeugaufrufe | alles richtig, 113 s, 13 Werkzeugaufrufe | – |
+  | Tarif (7 verdeckte Tests) | 7/7, 69 s, 20 Aufrufe, 0 Fehler, 4.040 Ausgabe-Token | 7/7, 207 s, 20 Aufrufe, 2 Fehler, 15.431 | 6/7, 542 s, 140 Aufrufe, 52.132 |
+  | Recherche (4 Fragen) | 4/4, 76 s, Zeilenangaben stimmen | 4/4, 119 s, mit wörtlichen Zitaten | 3 richtig, 1 unvollständig, 75 s |
+
+  - Beide fanden im Tarif die Ursache selbst und nannten 4.210 Cent, 2.750 Cent und 15,2 Jahre richtig.
+    DaisyRose arbeitet gründlicher (6 statt 3 Regressionstests, Docstring und Typen, Grenzfall „fällig genau heute“,
+    Zitate), Inkling ist 2–3-mal so schnell und braucht etwa ein Drittel der Ausgabe-Token.
+  - Inkling: ein sinnloser Befehl (selbst bemerkt), Änderungen per PowerShell-Ersetzung statt Edit-Werkzeug,
+    sortierte erst nach dem Datumstext und korrigierte das selbst. DaisyRose: eigener Test erst mit falscher
+    Datumsrechnung, selbst korrigiert. Prüfsumme der vorgegebenen Testdatei bei beiden unverändert.
+  - Deutsch in den Berichten bei beiden korrekt. Inkling knapp, kleine Wortfehler („ungenutzte/bezahlte Rechnungen“,
+    „Default“); DaisyRose ausführlicher, mehr Denglisch („Tie-Test“), ein weicher Trennstrich im Wort. Beide denken
+    auf Englisch. Physio-Texte (Fachsprache, Ton, Quellentreue, HWG) damit nicht geprüft.
+  - Folge: Die Einschätzung vom 21.11. („für DSH-Agentenarbeit bleiben DaisyRose und Qwen 27B vorn“) gilt für Inkling
+    über Strata nicht: Es arbeitet als Agent sauber und am schnellsten. Grenze: Beide getesteten Fassungen brauchen
+    rund 22 GB, also eine 24-GB-Karte; für eine 20-GB-Karte gäbe es Inkling SQ-15 (14,3 GB, nicht geladen).
+  - Dateien: `%LOCALAPPDATA%\dsh-vergleich` (`vergleich.py` und `overlay.yml` um `inkling` und `daisyrose` ergänzt;
+    Rechnung-Aufgabe unter `vorlagen\rechnung`, `rechnung-auftrag.md`, `pruefung\test_rechnung_verdeckt.py`;
+    Läufe `laeufe\2026-11-26_*`). Beide Modelle danach wieder beendet.
+- **Sprachtest Physio-Experte (26.11.2026, Sascha „Erst nur Sprachtest“):**
+  - Aufbau: Praxis-OS-Probe mit denselben Fällen D3/D2/D4 und derselben Checkliste wie der Cloud-Vergleich vom 19.11.
+  - Beide Modelle lokal; alle Spuren außer `patient` liefen darauf, auch Abschlussprüfung und Begleiter.
+  - Inkling: schnell (Median 18 s, alles in 3,5 min), aber zu dünn:
+    - keine Kalkulation;
+    - D4 ohne Flyer und Leitfaden; der Leitfaden war angekündigt und kam nicht;
+    - Sinnfehler im Deutsch („raus aus der Bankkommode“) und eine missverstandene Eingabe.
+    - Für den Physio-Experten nicht geeignet.
+  - DaisyRose: liefert alles und klingt im Gespräch menschlicher. Dagegen stehen:
+    - ein falscher Deckungsbeitrag (erfundene 16 Personalstunden);
+    - 3× „Inhaber“ und Tippfehler („Türöffler“);
+    - Median 76 s, Werkstück-Züge bis 158 s.
+  - Keines erreicht Luna (Median 9 s, alles geliefert).
+  - Für eine geschlossene Umgebung wäre DaisyRose der Kandidat, mit Inhaberin-Fix, Rechenprüfung und Korrekturlesen.
+  - Protokoll: `Arbeitsmaterial\praxis-os-probe-team\protokoll\modellvergleich.md`, Nachtrag 26.11.; Startskript
+    `modellvergleich\start-vergleichslauf-lokal.ps1`.
+  - Danach beide Modelle und Instanzen beendet.
+- **Offen:** s21-Wahlen mit Engine 0.1.69 starten, sobald 40 GiB RAM frei sind; Variante mit 256K. Möglich, wartet auf
+  Sascha: Inkling SQ-15 für 20-GB-Karten (nach dem Sprachtest kaum lohnend, weil schon SQ-20 für den Physio-Experten
+  nicht reicht).
+
+## Higgsfield-Vergleich, Freefield, zwei Specs: Bausteine und Cloud (28.11.2026)
+
+Anlass: Sascha legte am 28.11.2026 zwei ChatGPT-Ausarbeitungen zum Higgsfield-Black-Friday-Angebot vor und fragte, ob
+ein Umstieg auf den offenen Nachbau Freefield lohnt, wie mehr Qualität entsteht und ob der Kauf lohnt.
+
+**Befund (Repositories gelesen, offizielle Preisliste geprüft, nichts installiert):**
+
+- **Freefield** (`neuregex/freefield`, MIT, 1.801 Sterne, seit 20.10.2026): 120 Apps, davon 72 feste Prompts über wenigen
+  Abläufen. Lokal nur über Docker Desktop mit festem ComfyUI 0.42, eine Karte, eigenes Gateway. H3 läuft dort auf 24 GB
+  nicht („needs Modal“), Cinema-Studio-Video braucht 44 GB. Bildmodell laut Freefields eigener Quelle gleichauf
+  (FLUX 3 Klein 1043, Qwen-Image 2.1 1042). **Kein Umstieg.** Übernehmenswert: Look-Auswahl, Kamerafahrten, einige
+  Vorlagen.
+- **Openjutsu** (`D3voz/openjutsu`, baut auf H3): Ideen „Fix colours“ (H3-Look entschärfen) und „Fix faces“; braucht
+  ComfyUI ≥ 0.41.2 und zwölf fremde Knotenpakete, deshalb nur als Idee. ComfyArt entspricht dem Atelier. Imagination
+  Studio zielt auf RTX Spark/Mac mit 96–128 GB. AI Media Router ist zu jung (4 Sterne).
+- **Higgsfield Ultra 3.000:** 480 $ im ersten Jahr, Credits verfallen monatlich, Unlimited gilt nicht über CLI/MCP,
+  Verlängerung zum Normalpreis. Rechnet sich gegenüber APIs ab etwa 25–35 Premium-Clips je Monat. Empfehlung Claude:
+  eher nicht kaufen, stattdessen bei Bedarf kie.ai nach Verbrauch. Saschas Entscheidung zum Kauf ist hier nicht
+  festgehalten (das Angebot endete am 29.11.2026 um 01:00 Uhr).
+- **Wo wir stehen:** Bei Bildern gleichauf mit den besten offenen Modellen; bei realistischen Werbeclips mit Personen
+  liegt H3 hinter Seedance 2.5 und Kling 4.0. Das löst kein Nachbau, nur ein besseres Modell.
+
+**Auftrag Sascha:** „Spec schreiben und mit Astra auf max Review machen und auch Ideen von Astra holen“, dazu: alles
+über die Oberfläche einstellbar; Zugang zu kie.ai für bessere Modelle bei Bedarf.
+
+**Ergebnis (nichts gebaut, nichts committet):**
+
+- [SPEC-studio-bausteine.md](SPEC-studio-bausteine.md): Look-Bausteine beim neuen Bild, Kamerafahrt und Tempo bei
+  Videos, neue Vorlagen, Verwaltung in der Oberfläche. Erst verblindete Proben (P1 Bild, P2 Video, P3 Vorlagen), dann
+  Scheiben V, S1a, S1b, S2.
+- [SPEC-studio-cloud.md](SPEC-studio-cloud.md): kie.ai als ausdrückliche Wahl je Auftrag mit Angebot, einmaliger
+  Bestellung, SQLite-Bestand, Schätzgrenzen. Erst Probe C0 mit verblindetem Qualitätsvergleich, dann S3a, S3b, S4.
+- [SPEC-studio-look-cloud-REVIEW-LOG.md](SPEC-studio-look-cloud-REVIEW-LOG.md): drei Runden Astra (max, je 9–11 min),
+  **kein „APPROVED“**. Alle Befunde sind eingearbeitet; die Einarbeitung der Runde 3 ist nicht mehr gegengelesen.
+  Astra: „Die Proben P1–P3 können beginnen“, „C0 kann vorbereitet werden“. Bausteine: in Runde 3 kein P0 mehr. Cloud:
+  in Runde 3 noch fünf P0 (eingearbeitet) – **vor einer Baufreigabe für S3a neues Gegenlesen**.
+- Einschränkung gegenüber dem Wunsch „alles in der Oberfläche“: Bausteine, Vorlagen, Grenzen und Sichtbarkeit sind
+  dort änderbar; Preise und Eingabefelder der Cloud-Modelle bewusst nicht (sonst wäre die Kostenfreigabe wertlos). Ein
+  geführter Weg „Modell hinzufügen“ ist als spätere Scheibe offen.
+
+**Ideen von Astra** (in den Specs vermerkt): Vorlage „Behandlung nach Foto mit Teamporträt“; Überschrift und Logo nach
+dem Rendern setzen statt malen lassen; Startbild erst freigeben, dann animieren; ruhige Kamerafahrt aus einem
+Praxisfoto ohne KI (ffmpeg); Beschnittvorschau für Website, Feed und Story; Detailansicht, die beim Variantenwechsel
+denselben Ausschnitt hält; Ausschussgrund beim Verwerfen erfassen.
+
+**Nächste Schritte, jeweils nur mit Saschas Ja:**
+
+1. Proben P3, P1, P2 (lokal, zusammen rund eine Stunde Rechenzeit, in kleinen Teilen).
+2. Zustimmung zu Schätzgrenzen und Kosten der Probe C0 (geplant höchstens 150 Credits ≈ 0,75 $); Guthaben bei kie.ai
+   prüft die Probe zuerst.
+3. Nach den Proben: Bau der bestandenen Teile durch Codex Sol; Cloud erst nach neuem Gegenlesen.
+
+## Probe P3: Vorlagen beim Bearbeiten gegen einen einfachen Satz (29.11.2026)
+
+Erste Stufe aus [SPEC-studio-bausteine.md](SPEC-studio-bausteine.md), Auftrag Sascha („weiter“ auf die Frage nach P3).
+Kein Code geändert. Projekt „Look-Probe“, Qwen-Image 2.1, Turbo, über den Skill `bild-video-studio`.
+
+**Aufbau:** Acht Eingangsbilder aus dem Studio (zwei Produkte mit Etikett, zwei Selfies, zwei Behandlungsfotos, zwei
+Teamporträts; Nummer 7, `Bild_00001_`–`_00005_`, `Bild-2_00001_`–`_00003_`). Je Vorlage 2 Eingaben × 2 Nummern (11, 22),
+einmal mit dem langen Vorlagentext, einmal mit einem einfachen Satz – 56 Bilder (`Bearbeitet_00001_`–`_00028_` und
+`Bearbeitet-2_…`), Rechenzeit zusammen etwa 5½ Minuten. Die Prompts stehen in den Begleitdateien. Verblindung: je Paar
+ein neu gebautes Rasterbild (Original offen, A und B in zufälliger Reihenfolge), bewertet von frischen
+Codex-Sol-Instanzen (medium, nur lesend, ohne Zuordnung); danach offene Schadensprüfung durch Claude an
+Detailausschnitten in Originalgröße.
+
+| Vorlage | langer Text erfüllt den Zweck | einfacher Satz erfüllt ihn | langer Text besser | Urteil |
+|---|---|---|---|---|
+| Studio-Porträt aus Selfie | 4 von 4 | 0 von 4 (blieb ein Selfie) | 4 von 4 | **besteht**; dieselbe Person in 4 von 4, Haut nicht geglättet |
+| Farbstimmung ändern (warm, Bernstein) | 4 von 4 | 4 von 4 | 4 von 4 | **besteht**; Hände, Gesichter, Haltung unverändert |
+| Packshot | 4 von 4 | 4 von 4 | 2 von 4 | kein Gewinn: ein Satz genügt |
+| Produkt in der Hand | 4 von 4 | 4 von 4 | 1 von 4 | kein Gewinn: ein Satz genügt |
+| Haut natürlich retuschieren | 0 von 4 | 4 von 4 | 0 von 4 | fällt durch: der lange Text glättet stärker (Falten weg, wirkt jünger) |
+| Produkt-Makro | 1 von 4 | 0 von 4 | 4 von 4 | fällt durch: nur ein näherer Ausschnitt, kein Makro |
+| Behandlung nach Foto mit Teamporträt | 3 von 4 | 3 von 4 | 1 von 4 | fällt durch: einmal Rollen vertauscht (die Patientenrolle wurde ersetzt), sonst Blick in die Kamera |
+
+Etiketten („ARNIKA“, „SPORTGEL kühlend“) blieben in allen gesichteten Produktbildern erhalten.
+
+**Lehren:** (1) Ein langer Vorlagentext lohnt nur dort, wo der einfache Satz zu wenig ändert (Porträt) oder die Richtung
+genauer sein muss (Farbstimmung). (2) „Poren bleiben sichtbar, keine Plastikhaut“ bewirkte das Gegenteil; kurz bleiben.
+(3) „Die behandelnde Person“ versteht Qwen nicht sicher – Personen mit Aussehen benennen (wie im Rezept „Person
+einsetzen“). (4) Ein echtes Makro entsteht nicht aus einem Produktfoto.
+
+**Grenzen der Probe:** Eingangsbilder sind KI-Bilder, keine echten Fotos; je Vorlage nur vier Paare; Bewerter 1 sah
+Zellen mit 720 Bildpunkten. Beim Porträt verrät das blaue Poloshirt die Vorlage – verblindet war dort nur der Zweck.
+
+**Offen:** Saschas eigenes Urteil über die zwei bestandenen Vorlagen (laut Spec geht es vor); die Gegenprobe
+„Überschrift nachträglich setzen“; danach Scheibe V (die bestandenen Texte als Vorschläge in `studio.js`). Die
+Befunde stehen in STUDIO.md (Abschnitte 6 und 8) und im Skill `bild-video-studio`.
+
+**Nebenbefund:** `studio.py start` des Skills endet nach erfolgreichem Start mit einem Fehler
+(`AttributeError: 'bool' object has no attribute 'get'`, Zeile 1276: `gesicht` ist dort `True`). Die Dienste laufen
+trotzdem; nicht behoben, weil die Stelle zur laufenden Arbeit „Gesicht verbessern“ gehört.
+
+## Probe P1: Look-Bausteine am Bild (29.11.2026)
+
+Zweite Probe aus [SPEC-studio-bausteine.md](SPEC-studio-bausteine.md), Auftrag Sascha („ja weitermachen“). Kein Code
+geändert. Projekt „Look-Probe“, Qwen-Image 2.1, Turbo, `quer169`; Zusatz von Hand als ` Look: <Text>.` ans Ende des
+deutschen Prompts gehängt (so, wie es später der Server tun soll).
+
+**Aufbau:** 33 Kandidaten in sechs Gruppen. Stufe 1 (Sichtung): je Kandidat 2 Motive × 2 Nummern (11, 22), dazu je
+Motiv und Nummer eine Basis und eine neutrale Kontrolle (`Look: a photograph.`) – 146 Bilder. Stufe 2 (Bestätigung):
+die 14 Überlebenden mit neuem Motiv (Therapeut behandelt Nacken einer Patientin) und Nummer 33 – 16 Bilder. Zusammen
+162 Bilder, Rechenzeit etwa 12 Minuten. Verblindung: je Gruppe, Motiv und Nummer ein neu gebautes Rasterbild, Basis
+offen als „Referenz“, Kandidaten und Kontrolle gemischt mit Buchstaben. Frische Codex-Sol-Instanzen (medium, nur
+lesend) ordneten jedem Feld frei eine Eigenschaft der Gruppe oder „keine Änderung“ zu (Mehrfachnennung erlaubt).
+Danach offene Schadensprüfung (Codex über alle Bögen, Claude an acht Bögen selbst).
+
+| Gruppe | Besteht (Stufe 1 erkannt, Stufe 2 bestätigt) | Fällt durch |
+|---|---|---|
+| Licht | **Goldene Stunde** 4 von 4 ✓ · **Low key** 4 von 4 ✓ · **Gegenlicht** 3 von 4 ✓ · Helles Studio 3 von 4 ✓, aber Nebenwirkung (siehe unten) | Fensterlicht 2 von 4 · Weiches Kreuzlicht 0 · Silhouette 0 (nie eine Silhouette) · Lampen im Bild 0 |
+| Farbe | **Teal und Orange**, **Warm bernstein**, **Kühl blau**, **Erdtöne**, **Pastell** je 4 von 4 ✓ | Schwarzweiß 0 von 4 (das Porträt blieb farbig) · Bleach Bypass 2 von 4 · Verblasster Film 3 von 4, in Stufe 2 nicht erkannt |
+| Schärfe | **Offen** (f/1.4) 4 von 4 ✓ | Mittel 2 von 4 · Durchgehend scharf 0 von 4 |
+| Objektiv | Klinisch scharf 3 von 4 ✓ (Wirkung für mich kaum sichtbar) | **Anamorph** 4 von 4 erkannt, aber 3 von 4 mit schwarzem Rahmen oder starker Vignette · Tilt-Shift 3 von 4, in Stufe 2 nicht erkannt, einmal anderes Produkt · Vintage 2 von 4 · Halation 1 von 4 |
+| Bildwinkel | – | 24 mm 3 von 4, in Stufe 2 nicht erkannt · 35 mm 2 · 50 mm 1 · 85 mm 0 · Makro 0 |
+| Kamera-Look | – | alle vier (1–2 von 4); Gruppe nicht auswertbar, 2 von 4 Kontrollen falsch zugeordnet |
+
+Kontrollen: Stufe 1 20 von 24, Stufe 2 5 von 5 als „keine Änderung“ erkannt.
+
+**Befunde:**
+- **Zehn Bausteine tragen** (drei Licht, fünf Farbe, „Offen“, dazu „Klinisch scharf“ mit geringer Wirkung). Das liegt
+  über der Hürde von sechs; die Gruppen Bildwinkel und Kamera-Look bleiben leer.
+- **Farbe wirkt über die Einrichtung:** Qwen färbt Wände, Liegen und Stühle in der Farbwelt (türkise Liege bei „Teal und
+  Orange“, bernsteinfarbene Wand), nicht nur die Tönung. Für neue Bilder passt das; es ist keine Farbkorrektur.
+- **„Helles Studio“** (eigener Wortlaut „… clean and friendly“): Im Zwei-Personen-Motiv lächelten beide in die Kamera
+  statt zu behandeln. „friendly“ muss raus; neuer Wortlaut braucht eine eigene Prüfung.
+- **„Look: black and white.“** macht das Porträt nicht schwarzweiß. Anderer Wortlaut wäre zu prüfen.
+- Brennweiten und Kameratypen (Freefields Wortlaut für FLUX 3 Klein) erkennt bei Qwen niemand wieder.
+
+**Grenzen:** Bewerter war ein Modell; je Baustein vier Bilder plus eines; Gesichter wechseln bei neuen Bildern ohnehin
+(kein Schaden). Belege: alle Bilder mit Prompt in „Look-Probe“ (`Bild_00006_`–`_00085_`, `Bild-2_00004_`–`_00083_`).
+
+**Offen aus P1:** Saschas Urteil über die Finalisten; die vier Zusatzfragen (Kombination mehrerer Bausteine, deutscher
+Wortlaut, mit „Wunsch ausformulieren“, Stelle vorn/hinten); neue Wortlaute für „Helles Studio“ und „Schwarzweiß“.
+Danach P2 (Kamerafahrten am Video).
+
+**Zusatzfragen zu P1 (29.11.2026, 59 Bilder, gleiche Verblindung; Sascha zu den Bögen der Hauptprobe: „sieht gut aus“):**
+- **Kombination** (`Look: <Licht>; <Farbe>; <Schärfe>.`, sechs Sätze × 2 Motive × 2 Nummern): Licht blieb in 20 von 24
+  Fällen erkennbar (Goldene Stunde 11 von 12, Low key 4 von 4, Gegenlicht 5 von 8), Farbe in 19 von 24 (Bernstein, Erdtöne,
+  Teal je 4 von 4, Kühl blau 5 von 8, Pastell 2 von 4). **Die offene Blende ging in der Kombination fast immer unter**
+  (3 von 16). Das widersprüchliche Paar Goldene Stunde + Kühl blau verliert meist die Farbe.
+- **Deutscher Wortlaut** (sechs Bausteine, Motiv a, 2 Nummern): 10 von 12 erkannt; „warme Bernstein- und Brauntöne“
+  0 von 2. Regel der Spec: bei Gleichstand englisch – es bleibt bei englisch.
+- **Mit „Wunsch ausformulieren“:** 4 von 4 erkannt. Die Bausteine dürfen bei gesetztem Häkchen aktiv bleiben.
+- **Stelle vorn statt hinten:** Goldene Stunde, Low key, Offen je 2 von 2, Teal und Orange 0 von 2 (hinten 4 von 4).
+  Es bleibt bei hinten.
+- **Neue Wortlaute:** Schwarzweiß mit `a black-and-white photograph, monochrome` 4 von 4 – kommt in den Satz. „Helles
+  Studio“ ohne „clean and friendly“ 0 von 4 erkannt – entfällt (die frühere Erkennung kam vom Lächeln).
+- **Stand nach allem:** tragfähig sind Licht (Goldene Stunde, Low key, Gegenlicht), Farbe (Teal und Orange, Warm
+  bernstein, Kühl blau, Erdtöne, Pastell, Schwarzweiß neu) und – nur allein – die offene Blende.
+
+## Cloud-Probe C0: Vorbereitung, Guthaben und Preise (29.11.2026)
+
+Sascha, 29.11.2026: Die eigentliche Frage sei, ob über eine API ohne Higgsfield bessere Bilder und Videos entstehen,
+„so dass man bei max. Qualität und Ergebnis auf API umstellt“. Die lokalen Proben P1 und P3 beantworten das nicht; dafür
+ist die Probe C0 aus [SPEC-studio-cloud.md](SPEC-studio-cloud.md) da, jetzt mit Bildern **und** Videos.
+
+- **Guthaben** (kostenlos abgefragt, `GET /api/v1/chat/credit`, Schlüssel aus `kie.env`, nicht ausgegeben): 960 Credits
+  ≈ 4,80 $. Der Schlüssel funktioniert.
+- **Preise laut kie.ai-Modellseiten, 29.11.2026** (1 Credit = 0,005 $): Seedance 2.5 ohne Referenzvideo 480p 28, 720p 63,
+  1080p 158 Credits je Sekunde (5 s in 720p = 315 Credits = 1,58 $). Kling 4.0 ohne Referenzvideo 720p 28,5, 1080p 42,5
+  Credits je Sekunde (5 s in 720p = 142,5 Credits = 0,71 $). Nano Banana 2.1: 4 (1K), 6 (2K) Credits je Bild. Nano Banana
+  Pro: 18. Seedream 5.5: 3,6 (1,5K), 6,3 (2K), 14,2 (3K). GPT Image 2.6: Economy ab 5 Credits je Bild, Sunburst/Flare
+  nach Tokens.
+- **Vorschlag an Sascha (noch nicht bestätigt, nichts ausgegeben):** drei Bildmotive (Anzeige mit Überschrift, Behandlung
+  mit Händen, Produkt mit Etikett) mit vier Cloud-Modellen ≈ 120 Credits; zwei Videomotive (Sprechsatz in die Kamera,
+  Behandlung mit Kamerafahrt) mit Kling 4.0 (2 Clips, 285) und Seedance 2.5 (1 Clip, 315); lokal dieselben Motive mit
+  Qwen-Image 2.1 und MiniMax-H3; verblindeter Vergleich. Geplant ≈ 720 Credits (3,60 $), Obergrenze 800 Credits.
+
+## Cloud-Probe C0: Bilder und Videos über kie.ai gegen lokal (29.11.2026)
+
+Freigabe Sascha, 29.11.2026: Bildschirmfoto des Guthabens (960 Credits), „Die könntest du erstmal verpulvern“;
+automatische Aufladung laut ihm und Bildschirmfoto aus; „Mir geht's jetzt erstmal nicht darum, ein paar Cent zu
+sparen, sondern wirklich maximale gute Higgsfield-Ergebnisse zu erzeugen.“ Kein Code im Studio geändert; einmaliges
+Probeskript im Scratchpad (ein Anlegen je Auftrag, kein Wiederholen, Schlüssel und Adressen nie ausgegeben).
+Ergebnisse dauerhaft unter `C:\Workstation\Arbeitsmaterial\Cloud-Probe\2026-11-29\` (15 Dateien, je mit
+`.herkunft.json`); lokale Gegenstücke im Studio-Projekt „Look-Probe“.
+
+**Abrechnung (kie.ai meldet Credits je Auftrag, alle genau wie die Preisliste):**
+
+| Auftrag | Modell, Stufe | Credits |
+|---|---|---|
+| 3 Bilder | Nano Banana Pro, 2K | 3 × 18 |
+| 3 Bilder | Nano Banana 2.1, 2K | 3 × 6 |
+| 3 Bilder | Seedream 5.5, 3K | 3 × 14,2 |
+| 3 Bilder | GPT Image 2.6 Sunburst, 2K, Qualität hoch | 7,74 + 1,45 + 7,73 |
+| 2 Videos, 5 s | Kling 4.0 Keyframe, 1080p | 2 × 212,5 |
+| 1 Video, 5 s | Seedance 2.5, 720p, mit Ton | 315 |
+| **Summe** | | **871,52 Credits ≈ 4,36 $**, Restguthaben 88,48 |
+
+**Bilder (je ein Bild je Modell, lokal Qwen-Image 2.1 in Stufe „max“, 4 MP; blind von Claude gereiht, dann aufgedeckt):**
+- *Anzeige mit Überschrift:* GPT Image 2.6 vorn (fette, saubere Schrift, wirkt wie eine fertige Anzeige); Nano Banana
+  Pro und 2.1 fehlerfrei; Seedream mit schwachem Layout; **lokal mit Tippfehler** („onliene“).
+- *Behandlung mit Händen:* GPT Image 2.6 und Nano Banana 2.1 setzen den Griff (Hand an der Schulter, andere führt den
+  gebeugten Arm am Ellbogen) genau um; Seedream gut; Nano Banana Pro mit Händeknäuel; **lokal ohne den Griff**.
+- *Produkt mit Etikett:* GPT, Nano Banana Pro, Nano Banana 2.1 und Seedream schreiben „ARNIKA / Massageöl / 200 ml“
+  richtig; **lokal Pipettenflasche statt Pumpflasche und „MassageOl“**.
+- In allen drei Motiven war das lokale Bild das schwächste. Für Schrift und genaue Umsetzung bringt die API klar mehr,
+  für 1,5 bis 18 Credits je Bild (unter 0,10 $).
+
+**Videos (alle vom selben lokalen Startbild, 5 s; lokal MiniMax-H3 960 × 544, je rund 3 min):**
+- *Sprechsatz:* Kling 4.0 (1912 × 1084) und Seedance 2.5 (1274 × 722) halten die Kamera ruhig, wie verlangt; lokal zoomt
+  H3 ungewollt stark aufs Gesicht. Alle drei haben Ton. **Ob der deutsche Satz stimmt und die Lippen passen, ist nicht
+  geprüft** (Claude kann den Ton nicht hören) – Saschas Urteil steht aus.
+- *Behandlung mit Kamerafahrt:* Lokal fährt die Kamera wie verlangt heran; bei Kling bleibt sie fast stehen, die
+  Bewegung der Patientin (Augen schließen, entspannen) wirkt dafür ruhiger. Hier ist die Cloud nicht eindeutig besser.
+
+**Technische Befunde für die Cloud-Spec:**
+- `createTask`, `recordInfo`, Upload (`file-stream-upload`, Uploads laut Doku nach 24 h gelöscht) und Guthabenabfrage
+  arbeiten wie dokumentiert; `recordInfo` meldet `creditsConsumed` je Auftrag. Ergebnisadressen lagen alle auf
+  `tempfile.aiquickdraw.com`.
+- **Kling bucht bei der Annahme, Seedance und die Bildmodelle bei Fertigstellung.**
+- Seedance 2.5 mit Startbild verlangt `aspect_ratio: "adaptive"`; `16:9` wird vor der Annahme abgelehnt (Code 422,
+  nichts berechnet).
+- GPT Image 2.6 in hoher Qualität braucht 5 bis über 10 Minuten; die Frist von 10 Minuten für Bilder ist zu kurz
+  (ein Bild wurde erst beim zweiten Abfragen geholt, ohne neue Bestellung). Die übrigen Bilder kamen in unter einer
+  Minute, die Videos in 5 bis 6 Minuten.
+- Kling 4.0 Keyframe hat kein Feld für Ton, liefert aber eine Tonspur.
+
+**Offen:** Saschas Urteil an den Clips (vor allem Sprache und Lippen); Entscheidung, ob die Cloud-Anbindung ins Studio
+gebaut wird (vorher neues Gegenlesen der Spec); für weitere Cloud-Läufe muss Sascha Guthaben aufladen.
+
+## Body-Scan-Reel als Messlatte für Werbeclips über die API (29.11.2026)
+
+Anlass: Sascha misst die API an fertigen Werbeclips („Higgsfield-Niveau“). Prüfstück ist ein Reel für den 3D-Body-Scan
+(9:16, 15 s, Praxisinhaber, „Demo anfragen“), so als würde es heute beworben: kein Wort von Beta, Vormerkung oder
+Starttermin, keine Zahlen und keine Heilaussagen. Am Studio wurde dafür nichts geändert.
+
+- **Projekt:** `C:\Workstation\Arbeitsmaterial\Video-Regie\2026-11-29 Body-Scan Reel\` (brief, beat-sheet, stil,
+  shotplan, `komposition\`, `pruefung\`). Skills `ki-werbevideo` (Shot-Plan) und `video-regie` (Text, Musik, Render).
+- **Aufbau:** 1 Aufnahme in der Praxis (KI) · 2 und 3 echte App-Aufnahmen aus dem Kopffilm vom 25.11.2026, hochkant
+  1:1 aus 4K geschnitten · 4 Therapeutin zeigt, Patientin versteht (KI) · 5 Endkarte. Text und Musik aus Code,
+  KI-Szenen mit „KI-generierte Szene“ gekennzeichnet.
+- **Startbilder über kie.ai**, je Szene zwei Modelle mit den Figuren aus dem Kopffilm als Vorlage: Nano Banana Pro
+  (2 × 18 Credits, unter 1 min) und GPT Image 2.6 (12,26 und 8,73 Credits, je rund 10 min; das zweite kam wieder erst
+  beim zweiten Abfragen, ohne neue Bestellung). Alle vier brauchbar (Hände, Gesichter, Stativ, keine Schrift, dieselben
+  zwei Personen in beiden Szenen). Gewählt GPT: mehr Tiefe, größere Gesichter, natürlichere Haut. Zusammen 56,99 Credits.
+- **Lehre fürs Hochformat mit Titel:** Die Bildmodelle setzen Köpfe gern ins obere Drittel, wo der Titel steht. Gelöst
+  in der Komposition: Titelband in Bühnenfarbe oben, das Bild sitzt 240–290 px tiefer und blendet darunter ein. Für die
+  Clips deshalb „statische Kamera“ bestellen; das Einschieben macht die Komposition.
+- **Stand:** `vorschau-standbilder.mp4` (15 s, 1080 × 1920, 450 Bilder, −14 LUFS, Prüflauf ohne Befunde); die zwei
+  KI-Szenen sind darin noch Standbilder. Der Begrenzer griff bei der Musik in 16 % der Zeit; mit etwas weniger Energie
+  sind es 12 % (Effekte leiser änderte nichts). Den Klang beurteilt Sascha.
+- **Clips (nach Saschas Aufladen, „Ist aufgeladen“):** Kling 4.0 (`kling-4.0/keyframe-to-video`, 1080p, 9:16, 5 s,
+  GPT-Startbild als erstes Bild, englischer Prompt mit „static locked-off camera“), je 212,5 Credits. Erst Szene 4,
+  angesehen, dann Szene 1. Beide im ersten Versuch brauchbar: Kamera steht, Personen bleiben über 5 s dieselben, Finger
+  stimmen, keine Schrift; in Szene 1 wird der Dutt beim Kopfdrehen etwas voller. Rechenzeit 7 und 23 Minuten. Kling
+  liefert 24 Bilder/s, das Reel läuft mit 30 (jedes fünfte Bild doppelt).
+- **Ergebnis:** `body-scan-reel-vorschau.mp4` mit beiden Clips (15 s, 1080 × 1920, 450 Bilder, −14,1 LUFS, True Peak
+  −1,1 dBTP, Prüflauf ohne Befunde). `bericht.md`, `shotplan.md` (beide Clips `final`, `freigabe: offen`) und
+  `pruefung\kritik.md` liegen im Projekt.
+- **Kosten:** Startbilder 56,99 + Clips 425 = 481,99 Credits (rund 2,41 $). Guthaben danach 1.606,49 Credits.
+- **Saschas Urteil zur ersten Fassung (29.11.2026): „Noch nicht“ – „wirkt amateurhaft“, „Kein Wow-Moment“.** Meine
+  Diagnose: stehende Kamera (so bestellt), weißes Titelband über einem Drittel, flaches Tageslicht, kein Haken. Er
+  wählte „Kinofassung ganz“, höchstens 1.200 Credits.
+- **Kinofassung (`body-scan-reel-kino-vorschau.mp4`, 15 s, 1080 × 1920, −14,7 LUFS, True Peak −1,2 dBTP, Prüflauf ohne
+  Befunde):** Praxis am Abend, App im dunklen Thema (`thema=dunkel`, leuchtende Figur auf schwarzer Bühne), alle Bilder
+  formatfüllend, Titel oben auf der dunklen Wand. Sechs Einstellungen: Fahrt über die Schulter der Therapeutin (KI) ·
+  Lichtstreifen, die Patientin wird zur 3D-Figur (KI) · echte Figur dreht sich · Nacken nah (beide echte App) ·
+  Patientin begreift und lächelt (KI) · Endkarte.
+- **Was den Unterschied machte (Lehre für Werbeclips über die API):**
+  1. **Kling 4.0 mit Start- und Endbild** (`first_frame_url`, `last_frame_url`, dazu bis zu 8 `keyframe_urls`; im
+     Prompt `@first_frame`/`@last_frame`). Endbild der Verwandlung ist ein echtes App-Bild, deshalb geht der KI-Clip
+     ohne sichtbaren Schnitt in die echte Aufnahme über.
+  2. **Startbild aus dem Endbild ableiten:** Das Bildmodell ersetzt die Figur im App-Bild durch die Patientin „in
+     genau gleicher Haltung, Lage und Größe“. Nano Banana Pro und GPT Image 2.6 trafen die Lage beide deckungsgleich.
+     Ebenso das Startbild der Fahrt aus dem Startbild der Patientin („gleiche Szene, Kamera weiter hinten“).
+  3. **Kling rechnet je Sekunde ab** (1080p 42,5 Credits/s, 720p 28,5, 4K 99; 3–30 s). Kurze Einstellungen bestellen:
+     3 s kosten 127,5 statt 212,5 Credits.
+  4. **24 → 30 Bilder/s ohne doppelte Bilder:** Clip 1,25-fach laufen lassen (jedes Clipbild genau ein Bild). Für
+     Tempowechsel nur ganze Schritte (jedes, dann jedes zweite Bild), sonst ruckelt eine Kamerafahrt.
+  5. **Startbilder gleich mit dunklem oberen Drittel bestellen** („The top third of the frame is dark wall“), dann
+     steht der Titel auf dem Bild statt auf einem Band.
+- **Kosten Kinofassung:** Startbilder 95,14 (drei Motive je mit beiden Modellen) + Clips 552,5 (3 + 5 + 5 s) =
+  647,64 Credits (rund 3,24 $); alle drei Clips im ersten Versuch brauchbar, Rechenzeit je unter 15 Minuten. Guthaben
+  danach 958,85 Credits. App-Aufnahme: `werkzeug\szenen.mjs` im Reel-Projekt (Kopie des Kopffilm-Werkzeugs), App über
+  den neuen Starteintrag `haltungsanalyse` in `.claude\launch.json`.
+- **Offen:** Saschas Abnahme mit Ton und sein Urteil, ob die Kinofassung an Higgsfield heranreicht (neuer Musikstil
+  „puls“, nicht gehört). Der Lichtstreifen ist ein Bildeffekt, die App tastet niemanden mit Licht ab – als KI-Szene
+  gekennzeichnet, Saschas Entscheidung. Kein Vergleich mit Seedance 2.5 gerechnet. Veröffentlicht wird erst auf sein
+  Wort. Die Cloud-Anbindung im Studio ist weiter nicht gebaut (Probe-Skript im Projekt unter `cloud\auftraege`).
+
+## Qwen Concept 27B als Testeintrag, dazu FLYX probiert (01.12.2026)
+
+- **Anlass:** Videos „This Model FIXES Qwen 3.8 27B's Biggest Problem“ (Samuel Gregory) und FLYX (Morgans Code, siehe
+  „Offen“). Sascha: „Anschauen, runterladen, testen … nutze die Suprim, der Monitor hängt jetzt an der FE“, danach
+  „Gleich FLYX laden“.
+- **Modell:** ConceptCountry/qwen-concept-27b, `gguf/qwen-concept-27b-Q4_K_M.gguf` (16,8 GB, SHA-256 80f86009…f771
+  geprüft) in `C:\LLM\models\Qwen-Concept-27B`. Qwen3.8 27B mit neun umgeschriebenen Down-Projektionen (Schichten
+  32–48, ohne Training), gleich groß wie das Original; MTP-Kopf in der Datei, kein eigener Bildteil (Bildteil des
+  normalen Qwen 27B eingetragen, Bilder noch nicht geprüft). Hersteller: nur Q8 gemessen, Q4 ungeprüft.
+  Die Download-Teilstücke liegen noch in `…\qwen-concept-27b-Q4_K_M.gguf.parts` (Befehlswächter sperrte das Löschen).
+- **Zentrale-Eintrag** `qwen-concept-27b`: llama-server b12549, Port 8115, fest auf der Suprim, 128K, q8-Cache, MTP,
+  Varianten `xhigh` (Standard) und `low`. Die Vorlage kennt nur xhigh/medium/low, „high“ wirft einen Fehler (die
+  Unsloth-Vorlage des Basismodells setzt high still auf xhigh). Gemessen 22,0 GB auf der Karte. Zentrale-Tests 213/213.
+- **Messung Runde 1** (je ein Lauf, Denkstufe xhigh, Temperatur 1,0; Basis = `qwen27-unsloth` auf der FE mit Monitor):
+
+  | | Rechnen (deutsch) | Bugfix (6 Tests) | Preisseite (HTML) |
+  |---|---|---|---|
+  | Basis, llama.cpp | 8 s · 398 Denk-Token · richtig | 19 s · 1.178 · richtig | 441 s · 24.000 · **bei 32K abgebrochen** |
+  | Concept, llama.cpp | 7 s · 373 · richtig | 9 s · 507 · richtig | 288 s · 10.600 · fertig |
+  | Concept, FLYX, MTP | 4 s · 326 · richtig | 6 s · 519 · richtig | 205 s · 12.300 · fertig |
+  | Concept, FLYX, DFlash2 | 4 s · 250 · richtig | 5 s · 393 · richtig | 240 s · 11.300 · fertig |
+
+  Schreiben: Basis 69–78 Token/s (FE), Concept llama.cpp 75–88, Concept FLYX mit MTP 90–117, mit DFlash2 99–113
+  (Suprim; bei FLYX aus Token und Zeit gerechnet). Ein Lauf je Aufgabe, Denklänge streut stark – Hinweis, kein Beleg.
+  **Karten nicht gleich:** Die Suprim ist laut Sascha ~5 % schneller als die FE, und die FE trägt jetzt den Monitor;
+  der Token/s-Abstand Basis–Concept ist darum nicht dem Modell zuzuschreiben (Denk-Token und Abbruch schon).
+  llama.cpp gegen FLYX ist sauber verglichen (gleiche Datei, gleiche Suprim). Für den Modellvergleich die Basis
+  ebenfalls auf der Suprim messen.
+- **DFlash2 in FLYX:** z-lab/Qwen3.8-27B-DFlash2 (Apache-2.0, 3,85 GB BF16, SHA-256 67fc76d6…5c geprüft) in
+  `C:\LLM\models\Qwen3.8-27B-DFlash2`, Start mit `--drafter-file <Ordner> --drafter dflash2`. FLYX nimmt ihn als q8;
+  Gewichte dann 18,6 GB, von 128K Kontext bleiben 71.680 Token auf der Karte, der Rest im Arbeitsspeicher (3,3 GB).
+  Bei Text/Code mit Denken **nicht schneller als MTP** (Preisseite 99 statt 117 Token/s) – wie DFlash2 bei
+  Flash-Next/Strata am 24.11. Die 234 Token/s des Entwicklers für die 3090 gelten für einen einzelnen Code-Prompt
+  mit 128 Token Antwort; mit Denken und langen Antworten nicht erreicht. MTP bleibt die bessere Wahl.
+- **FLYX v0.2.3** in `C:\LLM\runtimes\FLYX\v0.2.3` (Windows-ZIP von github.com/enwove/flyx, SHA-256 683afb1f…4bb2 gegen
+  SHA256SUMS.txt geprüft; Build-Herkunft der Release-Dateien unbelegt). Gestartet von Hand, nicht über die Zentrale:
+  `CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1 HF_HUB_OFFLINE=1 flyx.exe serve <gguf> --host 127.0.0.1
+  --port 8116 --no-browser --no-monitor --no-request-log --sessions 1 --ctx 131072 --mmproj <Bildteil> --drafter mtp`.
+  Lädt in 7 s, 16,6 GB Gewichte + 5,4 GB für 128K (fp8-K/V), kein `/tokenize`, keine Zeitangaben in der Antwort.
+  Gleiche Datei, gleiche Karte, MTP: etwa 1,2–1,4-mal so schnell beim Schreiben wie llama.cpp (passt zum Video).
+- **FLYX + MTP mit 256K** (`--ctx 262144`, sonst wie oben; Sascha: „die schnellste Combo … gehen auch 256k?“): geht.
+  Die ersten 88.064 Token liegen auf der Karte, der Rest im Arbeitsspeicher (7 GB je Sitzung), ab dort liest FLYX über
+  PCIe mit einer 2-Bit-Kopie und nur den wichtigsten Stellen exakt. Karte nach dem Start 17,6 GB, nach 200K 23,3 GB.
+  Gemessen mit PLAN.md als Text, ohne Denken, eigener Anfang je Lauf (kein Prompt-Cache):
+
+  | Prompt | Einlesen | Schreiben |
+  |---|---|---|
+  | 30K | 36 s · 843 Token/s | 75 Token/s |
+  | 100K | 161 s · 621 Token/s | 74 Token/s |
+  | 200K | 418 s · 479 Token/s | 60 Token/s |
+
+  Gegenmessung gleich aufgebaut mit Concept in llama.cpp (Eintrag `qwen-concept-27b`, 128K, MTP) auf derselben Suprim:
+
+  | Prompt | llama.cpp Einlesen | FLYX Einlesen | llama.cpp Schreiben | FLYX Schreiben |
+  |---|---|---|---|---|
+  | 30K | 1.257 Token/s | 843 | 65 Token/s | 75 |
+  | 100K | 892 Token/s | 621 | 46 Token/s | 74 |
+
+  **Befund:** Auf der 3090 liest llama.cpp etwa 1,4-mal schneller ein, FLYX schreibt schneller, je länger der Kontext,
+  desto mehr (bei 100K 1,6-mal). Der Einlese-Vorsprung aus dem Video gilt offenbar nur für Blackwell (NVFP4-Prefill).
+  Für Agenten mit großen, wechselnden Prompts spricht das eher für llama.cpp, für lange Antworten und Chats tief im
+  Kontext eher für FLYX. Messskript `lang_messung.py` bei den Messdateien.
+- **FLYX läuft weiter** (Sascha: schnellste Kombination mit 256K) auf der Suprim, Port 8116, losgelöst gestartet über
+  `gemeinsam\winapi.starte_losgeloest` (Log `C:\LLM\runtimes\FLYX\flyx-8116.*.log`). Nicht in der Zentrale: dort
+  erscheint es als „Windows & Programme“; Beenden nur nach Prüfung des Programmpfads `C:\LLM\runtimes\FLYX\…\flyx.exe`.
+- **FLYX in der Zentrale** (Sascha: „FLYX als Eintrag in die Zentrale aufnehmen und verschiedene Kontextfenster-
+  Optionen gleich mit einbauen“): keine neue Art, sondern `"starter": "flyx"` an einem `llamacpp`-Eintrag
+  ([SPEC-flyx.md](SPEC-flyx.md)). Gebaut von Codex Sol 6.2 xhigh im Worktree `C:\Worktrees\ki-zentrale-flyx`
+  (Zweig `bau/flyx-eintrag`, nicht committet), eine Runde ohne Korrektur; Diff von Claude gelesen und in den
+  Hauptordner übernommen. Eintrag `flyx-concept-27b`: Port 8116, fest auf der Suprim, Varianten 64K (20.500 MiB),
+  128K (Standard, 23.000), 256K (23.500). Tests: Zentrale 221/221, Werkstatt OK. Am echten System: Die Zentrale
+  erkannte das von Hand gestartete FLYX samt Variante „256K“, beendete es, startete es mit 128K (bereit in 7 s,
+  22,5 GB auf der Suprim), Antwort richtig.
+- **Hauptkarte Suprim** (Sascha: „Monitor bleibt an der FE, als Hauptkarte eher die Suprim“): `ninfer` → Karte 1,
+  `ninfer-2` → Karte 0 (96K, Monitorkarte; Name in DSH „NInfer 2 (Suprim, 96K)“ noch alt), `qwen27-unsloth` und
+  `daisyrose-27b` → Karte 1 (Namen „… · RTX 3090 Suprim“, DSH-Anbieternamen nennen noch „FE“), Apex-Variante
+  `128k-suprim` → `128k-fe` (Karte 0), Begründungstexte angepasst. Die Monitorkarte erkennt die Zentrale live.
+- **Strata-Reserven umgestellt** (Sascha: „Ja, umstellen“): `--vram-reserve-mib 1800` (FE, Monitor) und
+  `--vram-reserve-later-mib 1000` (Suprim) wie 16.–20.10.2026, in allen sieben Einstellungen der alten Installation,
+  die die Zentrale nutzt, und in den beiden der Installation 0.2.21 (dort kam `--vram-reserve-later-mib` neu dazu,
+  vorher 700 für beide Karten). Alte Fassungen liegen im Scratchpad der Sitzung. Bedarf des Eintrags getauscht:
+  `{"0": 22700, "1": 23200}` statt `{"0": 23400, "1": 22000}`.
+  Geprüft über die Zentrale (je zwei Läufe, 600 Token, ohne Denken, Temperatur 0):
+
+  | Wahl | FE | Suprim | Text | Code |
+  |---|---|---|---|---|
+  | Q4 v3.1 + Engram Q8 (Standard) | 22.598 MiB | 23.934 MiB | 79–92 Token/s | 99–135 Token/s |
+  | dasselbe · Strata 0.2.21 | 22.313 MiB | 23.045 MiB | 85–103 Token/s | 106–161 Token/s |
+
+  Keine Auslagerung (die gäbe 16–19 Token/s); die neue Engine meldet „1800 MiB reserved“. Auf der Suprim belegen
+  Windows-Programme ohne Monitor ~0,7 GiB (Chrome, Claude, Explorer); der Plan meldete vor dem Start 150 MiB zu wenig,
+  der Start lief trotzdem. Danach FLYX 128K wieder gestartet.
+- **Offen:** weitere Runden (Streuung), Basis auf der Suprim messen, Bild-Test, Concept auf Deutsch in
+  DSH gegen DaisyRose, FLYX als Zentrale-Eintrag (eigene Art oder `python_dienst`-ähnlich). Durch den Monitor an der FE
+  sind `qwen27-unsloth`/DaisyRose (fest auf der FE) knapp (23,3 GB belegt) und die Strata-Reserven (700 FE /
+  1.800 Suprim) passen nicht mehr zur Monitorkarte.
+- Messdateien: `Projekte\Lokale-Wissensextraktion\nachweise\2026-12-01-qwen-concept`.
 
 ## Offen
 
@@ -4276,6 +5021,67 @@ Strata-Abspaltung `edge0-strata`. Sascha: „Ja, planen“, „Ja, laden“, „
     Gemessen am 24.11.2026 abends und danach als zusätzliche Wahl `q4-v31-q8-s21` in die Zentrale aufgenommen; beides
     steht im Abschnitt „Flash-Next: Strata v0.2.21 gegen v0.2.1.3 gemessen“ direkt über „Offen“. Seit 25.11.2026 auch
     mit 256K (`q4-v31-q8-s21-256k`). Offen: neue Wahl zum Standard machen.
+
+- **3D-Figuren mit Skelett (21.11.2026, vorübergehendes Arbeitswissen):** Video „New Best 3D AI Workflow for Game-Ready
+  Characters“ (PixelArtistry, `Janlg9BOt1A`), nur Rohtranskript, keine Bilder ausgewertet.
+  - Ablauf: Figur mit Qwen 2.1 Edit in Teile zerlegen (vorher zuschneiden), jedes Teil mit Pixal3D/TRELLIS.2 in 3D
+    umwandeln, auf Low-Poly bringen, mit UltraTex texturieren, in Blender zusammensetzen. Das Skelett kommt von
+    Mixamo, AccuRig oder SkinTokens, Zusatzknochen und Animationen baut Claude in Blender.
+  - Bei uns: Zerlegen, Pixal3D, „leicht“ und Blender per MCP gehen schon. Es fehlen TRELLIS.2 (5,25 GB),
+    UltraTex, Skelett und Animation.
+  - Idee: eine Übungsfigur für Praxis und Reels.
+  - Ordner: `C:\Workstation\Arbeitsmaterial\watch\Technik-und-KI\New Best 3D AI Workflow for Game-Ready Characters [Janlg9BOt1A]`.
+
+- **FLYX-Engine für Qwen 27B (01.12.2026, vorübergehendes Arbeitswissen):** Video „FLYX Runs Qwen 3.8 27B at 565
+  Tokens/s on One GPU? I Tested It“ (Morgans Code, `7Debj42vRiU`), nur Rohtranskript, keine Bilder ausgewertet.
+  - Befund des Autors (RTX Pro 6000): 565 Token/s gelten nur für einen Code-Prompt; acht Code-Prompts im Mittel 288,
+    Chat 220, freie Texte 191. Gegen llama.cpp mit demselben Drafter etwa 1,3–1,4-mal beim Schreiben, gut doppelt beim
+    Einlesen; ohne Drafter kaum schneller (83 gegen 77). Repo enwove/flyx, sechs Tage alt, im Wesentlichen ein Entwickler.
+  - Release v0.2.1 nennt 234 Token/s auf einer RTX 3090 (ein Code-Prompt, DFlash2, Bestfall); Windows nicht geprüft.
+  - Bei uns: `qwen27-unsloth` und DaisyRose laufen mit MTP (72–73 Token/s). Möglicher Test: externer Drafter statt MTP in
+    llama.cpp b12549; bei Flash-Next/Strata brachte DFlash2 gegen MTP nichts (24.11.2026). FLYX selbst erst nach
+    unabhängigen 3090-/Windows-Berichten.
+  - Ordner: `C:\Workstation\Arbeitsmaterial\watch\Technik-und-KI\FLYX Runs Qwen 3.8 27B at 565 Tokens - s on One GPU - I Tested It [7Debj42vRiU]`.
+
+- **Inkling 2 Mini (Thinking Machines, 21.11.2026, Sascha: „Ja, später prüfen“):** Das Modell hat 26B, davon 5,4B
+  aktiv, ist ein looped MoE und kann Bilder. Auf dem Papier liegt es etwa auf Höhe von Qwen 27B, beim Coden und bei
+  Screenshots besser. Eingerichtet ist noch nichts. In ein paar Tagen nachsehen:
+  - **maya-ik2** (github.com/alesha-pro/maya-inkling-mini, MIT, eine Abspaltung von Strata über Project Maya): eigene
+    Engine für eine RTX 3090. Laut Autor schreibt sie 124–128 Token/s, mit dem DSpark-Drafter 150–210 bei Code, liest
+    2.000–2.700 Token/s ein und schafft bis 344K Kontext; sie liest nur Unsloth `UD-Q4_K_XL`. Warten auf:
+    Windows-Build (PR #3, offen), kaputte Werkzeugaufrufe (Issue #2, z. B. `{"name":"read_file"args":…}`, für DSH
+    ein Ausschlussgrund) und Rückmeldungen anderer Nutzer.
+  - **llama.cpp:** Seit b12600 kann es die Schleife, schreibt aber nur ~30 Token/s (Qwen 27B ~60). Unter CUDA kommt ab
+    ~7K Token Prompt Unsinn heraus (#32710). Beim Verteilen auf zwei Karten liegt der Schleifen-Speicher teils auf der
+    falschen Karte (#32718), Tensor-Split fehlt (#32739). Der Fork realugbun/llama.cpp liest bis viermal so schnell
+    ein und schreibt 37 % schneller.
+  - **Weitere Befunde (21.11.2026):**
+    - Fahd Mirza (Q8, llama.cpp, Hermes-Agent): Die Fehlersuche in einer App brach er nach über einer Stunde
+      Denkschleife ab, auch ohne Denken. Ohne Agentenumgebung waren Skizze→HTML und Diagramm lesen gut, und es hat
+      nichts erfunden.
+    - Laut Modellkarte ist es außerhalb von Englisch schwächer; das ist wichtig für deutsche Texte.
+    - Ein Nutzer misst als Q5 auf einer AMD-Karte 20 Token/s, Gemma-4-26B-A4B macht dort 100.
+    - Folge: Für DSH-Agentenarbeit und Deutsch bleiben DaisyRose und Qwen 27B vorn. Inkling eher für
+      Bild-Einzelaufgaben testen.
+  - **Erst einrichten, wenn** maya-ik2 unter Windows läuft und richtige Werkzeugaufrufe liefert oder llama.cpp #32710
+    behoben ist. Dann gegen DaisyRose mit demselben DSH-Auftrag testen.
+  - **Nachgesehen 26.11.2026** (Anlass: Video Renairisu, 2× Tesla P100 mit Scream-P100, ~80 Token/s Schreiben, ~780
+    Einlesen, Pagode über Cline in ~10 min, laut Autor schwächer als Flash-Next): Die Bedingung für maya-ik2 ist erfüllt.
+    Windows-Build seit 22.11. in `main` (PR #3, #10). Werkzeugaufrufe repariert (549d734, Issue #2 zu): Das kaputte JSON
+    schreibt das Modell selbst, llama.cpp verdeckt es nur per Grammatik; maya liest die Argumente jetzt fehlertolerant,
+    danach 13–15 von 15 Aufrufen richtig, der Rest leere `{}`. Windows-Bericht RTX 3090 Ti (#14): ohne Patches gebaut
+    (CUDA 13.5, MSVC 19.44), 134–139 Token/s, Einlesen 2.243 Token/s, im Agentenalltag (OpenCode) Median 139; die
+    mitgelieferten Kontexte passen nicht ganz auf 24 GB (dort 212.992 mit Drafter). Offen: #13 (Aufmerksamkeit am
+    Fensterrand rechnet falsch), #16 (CPU-Spur unter Windows aus); llama.cpp #32710 weiter offen. Nächster Schritt:
+    einrichten und gegen DaisyRose testen, wartet auf Saschas Ja.
+  - **Noch nichts geladen (26.11.2026):** keine Inkling-Datei in `C:\LLM\models`, Downloads oder den Strata-Datenordnern.
+    Zweiter Weg ohne eigenen Build: Die zweite Installation Strata 0.2.21 kennt Inkling 2 Mini selbst
+    (`terminal\strata_control\inkling_family.py`, eigene Engine-Komponente `strata-inkling.exe`, noch nicht vorhanden;
+    Zwei-Karten-Verteilung `ep_dual_gpu`). Sie liest die Unsloth-GGUF `UD-Q4_K_XL` (17,6 GB, auf einen Commit
+    festgelegt, weil Unsloth am 23.11. alles neu hochgeladen hat) oder eigene `.strata`-Fassungen; `SQ-15` (14,3 GB)
+    soll laut Strata besser sein als UD-Q4_K_XL und ganz auf eine 20-GiB-Karte passen.
+  - **Eingerichtet 26.11.2026** über Strata (SQ-20, Zentrale-Eintrag `inkling-2-mini`, Abschnitt „Inkling 2 Mini über
+    Strata, Testinstallation auf 0.2.22“). DSH-Vergleich gegen DaisyRose am 26.11. erledigt (ebenda).
 
 - **ComfyUI 0.44 und Sol-H3-VAE** (Phase B, [SPEC-comfyui-044.md](SPEC-comfyui-044.md)): nur Skizze; vor einem Update
   Pfadprüfung in `gehoert_zu_comfy`, getrennter Testverbraucher, laufzeitunabhängiger Modellpfad, Wechsel-/Rückweg.

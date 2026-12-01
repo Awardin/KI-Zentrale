@@ -194,42 +194,43 @@ class FesteKarte(unittest.TestCase):
         self.assertIsNone(idx)
         self.assertEqual(grund, 'Karte 2 passt nicht zu RTX 3090.')
 
-    def test_server_plant_ninfer_2_auf_der_suprim(self):
+    def test_server_plant_ninfer_2_auf_der_fe(self):
         z = Zentrale.__new__(Zentrale)
         z.cfg = KONFIG
         z.eintraege = dict(E)
         z.laufend = {}
-        roh = {'karten': [karte(0, belegt=2000, bus=2), karte(1, belegt=0, bus=4)], 'verbraucher': []}
+        roh = {'karten': [karte(0, belegt=0, bus=2), karte(1, belegt=2000, bus=4)], 'verbraucher': []}
         z._aktuell = Mock(return_value=roh)
         z._anmeldung_rest = Mock(return_value=({}, 'Werkstatt', '#000'))
         p = z.plan('ninfer-2', 'starten')
         self.assertEqual((p['karte'], p['karte_kurz'], p['schritte'], p['genug_platz']),
-                         (1, 'RTX 3090 Suprim', [], True))
+                         (0, 'RTX 3090 FE', [], True))
 
     def test_server_plant_freigaben_auf_der_festen_karte(self):
         z = Zentrale.__new__(Zentrale)
         z.cfg = KONFIG
         z.eintraege = dict(E)
         z.laufend = {}
-        roh = {'karten': [karte(0, belegt=0, bus=2), karte(1, belegt=22000, bus=4)],
-               'verbraucher': [{'eintrag': 'ornith-q5', 'name': 'Ornith Q5', 'mib_je_karte': {1: 21000},
+        roh = {'karten': [karte(0, belegt=22000, bus=2), karte(1, belegt=0, bus=4)],
+               'verbraucher': [{'eintrag': 'ornith-q5', 'name': 'Ornith Q5', 'mib_je_karte': {0: 21000},
                                 'blockiert': None, 'schritt': {'id': 'beenden:ornith-q5', 'text': 'x'}}]}
         z._aktuell = Mock(return_value=roh)
         z._anmeldung_rest = Mock(return_value=({}, 'Werkstatt', '#000'))
         p = z.plan('ninfer-2', 'starten')
         self.assertEqual((p['karte'], [s['id'] for s in p['schritte']], p['genug_platz']),
-                         (1, ['beenden:ornith-q5'], True))
+                         (0, ['beenden:ornith-q5'], True))
 
 
 class Konfiguration(unittest.TestCase):
     def test_ninfer_2_port_karte_und_kontext(self):
         e1, e2 = E['ninfer'], E['ninfer-2']
         self.assertEqual((e1['name'], e1['untertitel'], e1['feste_karte']),
-                         ('Qwen3.8 27B · NInfer 1', '128K Kontext · RTX 3090 FE', 0))
+                         ('Qwen3.8 27B · NInfer 1', '128K Kontext · RTX 3090 Suprim', 1))
         self.assertIn('29.10.2026', e1['karten_grund'])
         self.assertEqual((e2['port'], e2['feste_karte'], e2['modell_id'], e2['karten'], e2['bedarf_je_karte_mib'],
                           e2['startzeit_max_s']),
-                         (8081, 1, 'qwen3.8-27b-ninfer-2', ['RTX 3090'], 21200, 240))   # gemessen 29.10.2026
+                         (8081, 0, 'qwen3.8-27b-ninfer-2', ['RTX 3090'], 21200, 240))   # Bedarf gemessen 29.10.2026
+        self.assertEqual(e2['untertitel'], '96K Kontext · RTX 3090 FE (Monitorkarte)')
         self.assertEqual((e2['programm'], e2['modelldatei']), (e1['programm'], e1['modelldatei']))
         self.assertIn('NInfer 2 (Suprim, 96K)', e2['wofuer'])
         self.assertIn('Port 8081', e2['wofuer'])

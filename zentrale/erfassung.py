@@ -42,6 +42,17 @@ def http_erreichbar(url, timeout=1.0):
         return False
 
 
+def llamacpp_bereit(e, antwort):
+    h = antwort or {}
+    if h.get('status') != 'ok':
+        return False
+    if e.get('starter') != 'flyx':
+        return True
+    if 'load' in h:
+        return h['load'] == 'ready'
+    return h.get('loaded') is True
+
+
 def norm(pfad):
     return os.path.normcase(os.path.normpath(pfad)) if pfad else ''
 
@@ -391,7 +402,7 @@ class Erfassung:
             elif s['pids']:
                 s['zustand'] = 'startet'
             d['strata'] = s
-        # llama.cpp-Dienste: /health antwortet 503, solange das Modell lädt, danach 200.
+        # FLYX kann schon während des Ladens auf /health mit 200 antworten.
         for eid, e in self.llamacpp.items():
             s = {'zustand': 'aus', 'pids': [p for p in procs if self.ist_llamacpp(p, procs) == eid], 'fremd': None}
             pid = lausch.get(e['port'])
@@ -404,7 +415,8 @@ class Erfassung:
                         s['variante'] = next((v['id'] for v in e['varianten']
                                               if v.get('kennung') and v['kennung'].lower() in cmd), None)
                     try:
-                        if (http_json(f"http://127.0.0.1:{e['port']}/health", timeout=1.0) or {}).get('status') == 'ok':
+                        h = http_json(f"http://127.0.0.1:{e['port']}/health", timeout=1.0)
+                        if llamacpp_bereit(e, h):
                             s['zustand'] = 'bereit'
                     except Exception:
                         pass

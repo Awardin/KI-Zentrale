@@ -214,11 +214,11 @@ class LlamaCpp(unittest.TestCase):
         self.assertEqual(z._zustaende({'dienste': {'qwen27-abl': s}})['qwen27-abl']['detail'],
                          'Denkstufe hoch (gründlicher) · Port 8105')
 
-    def test_daisyrose_fest_auf_der_fe(self):
-        """DaisyRose 27B (19.11.2026): eigener llama-server b12549, fest auf der FE, 128K, MTP, Denkstufe medium/low/xhigh."""
+    def test_daisyrose_fest_auf_der_suprim(self):
+        """DaisyRose 27B: eigener llama-server b12549, fest auf der Suprim, 128K, MTP, Denkstufe medium/low/xhigh."""
         q = self.erf.llamacpp['daisyrose-27b']
         self.assertEqual((q['art'], q['port'], q['feste_karte'], q['karten'], q['bedarf_je_karte_mib']),
-                         ('llamacpp', 8111, 0, ['RTX 3090'], 23000))
+                         ('llamacpp', 8111, 1, ['RTX 3090'], 23000))
         self.assertEqual(q['programm'], r'C:\LLM\runtimes\llama-b12549-cuda\llama-server.exe')
         self.assertEqual([(v['id'], v.get('standard', False)) for v in q['varianten']],
                          [('medium', True), ('low', False), ('xhigh', False)])
@@ -232,11 +232,11 @@ class LlamaCpp(unittest.TestCase):
                                  json.dumps({'reasoning_effort': v['id']}, separators=(',', ':')))
         self.assertEqual(planung.variante(q)['variante'], 'medium')
 
-    def test_unsloth_q4_fest_auf_der_fe(self):
-        """Qwen 27B Unsloth Q4 (30.10.2026): fest auf der FE, 128K, Bildteil im Arbeitsspeicher, Denkstufe wählbar."""
+    def test_unsloth_q4_fest_auf_der_suprim(self):
+        """Qwen 27B Unsloth Q4: fest auf der Suprim, 128K, Bildteil im Arbeitsspeicher, Denkstufe wählbar."""
         q = self.erf.llamacpp['qwen27-unsloth']
         self.assertEqual((q['art'], q['port'], q['feste_karte'], q['karten'], q['bedarf_je_karte_mib']),
-                         ('llamacpp', 8106, 0, ['RTX 3090'], 23000))
+                         ('llamacpp', 8106, 1, ['RTX 3090'], 23000))
         # 19.11.2026: auf b12549 umgestellt (8–20 % schneller beim Schreiben, PLAN.md)
         self.assertEqual(q['programm'], r'C:\LLM\runtimes\llama-b12549-cuda\llama-server.exe')
         self.assertEqual(q['modelldatei'], r'C:\LLM\models\Qwen3.8-27B\Qwen3.8-27B-UD-Q4_K_XL.gguf')
@@ -259,10 +259,10 @@ class LlamaCpp(unittest.TestCase):
         self.starte_losgeloest.return_value = Mock(pid=41, poll=Mock(return_value=None))
         self.antwort.return_value = {'status': 'ok'}
         with patch('zentrale.aktionen.time.sleep'):
-            self.akt.starten('qwen27-unsloth', karte=0, variante='high')
+            self.akt.starten('qwen27-unsloth', karte=1, variante='high')
         args = self.starte_losgeloest.call_args.args
         argv, env = args[0], args[2]
-        self.assertEqual(env['CUDA_VISIBLE_DEVICES'], '0')
+        self.assertEqual(env['CUDA_VISIBLE_DEVICES'], '1')
         self.assertEqual(env['CUDA_DEVICE_ORDER'], 'PCI_BUS_ID')
         for flag, wert in (('--mmproj', q['mmproj']), ('--alias', 'qwen3.8-27b-unsloth-q4kxl'), ('--port', '8106'),
                            ('--chat-template-kwargs', '{"reasoning_effort":"high"}')):
@@ -281,12 +281,12 @@ class LlamaCpp(unittest.TestCase):
         self.assertEqual(z._zustaende({'dienste': {'qwen27-unsloth': s}})['qwen27-unsloth']['detail'],
                          'Denkstufe hoch (gründlicher) · Port 8106')
 
-        karten = [{'index': 0, 'name': 'NVIDIA GeForce RTX 3090', 'gesamt': 24576, 'belegt': 1200},
-                  {'index': 1, 'name': 'NVIDIA GeForce RTX 3090', 'gesamt': 24576, 'belegt': 0}]
-        self.assertEqual(planung.karte_waehlen(karten, [], q, 768), (0, None))
+        karten = [{'index': 0, 'name': 'NVIDIA GeForce RTX 3090', 'gesamt': 24576, 'belegt': 0},
+                  {'index': 1, 'name': 'NVIDIA GeForce RTX 3090', 'gesamt': 24576, 'belegt': 1200}]
+        self.assertEqual(planung.karte_waehlen(karten, [], q, 768), (1, None))
         ohne_feste_karte = dict(q)
         ohne_feste_karte.pop('feste_karte')
-        self.assertEqual(planung.karte_waehlen(karten, [], ohne_feste_karte, 768), (1, None))
+        self.assertEqual(planung.karte_waehlen(karten, [], ohne_feste_karte, 768), (0, None))
 
     def test_3d_coder_nebenkarte_und_vorgaben(self):
         """Qwen3.5 4B 3D-Coder (01.11.2026): RTX 3080 vor RTX 3090, 128K mit Bildteil, Sampling der Modellkarte, kein MTP."""

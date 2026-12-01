@@ -73,15 +73,15 @@ class Server(unittest.TestCase):
         self.z._im_hintergrund = Mock(side_effect=lambda text, fn: (fn(), True)[1])
 
     def test_ninfer_plan_auf_der_festen_karte(self):
-        # Seit 29.10.2026 ist NInfer 1 fest auf Karte 0; LightOnOCR dort muss dafür weichen, Karte 1 bleibt unberührt.
-        self.roh['karten'][0]['belegt'] = 4700
-        self.roh['verbraucher'] = [{'eintrag': 'lightonocr', 'name': 'LightOnOCR', 'mib_je_karte': {0: 4700},
+        # Seit 01.12.2026 ist NInfer 1 fest auf der Suprim; LightOnOCR dort muss weichen.
+        self.roh['karten'][1]['belegt'] = 4700
+        self.roh['verbraucher'] = [{'eintrag': 'lightonocr', 'name': 'LightOnOCR', 'mib_je_karte': {1: 4700},
                                    'blockiert': None, 'schritt': {'id': 'beenden:lightonocr', 'text': 'x'}}]
         p = self.z.plan('ninfer', 'starten')
         self.assertEqual((p['karte'], p['karte_kurz'], [s['id'] for s in p['schritte']], p['genug_platz']),
-                         (0, 'RTX 3090 FE', ['beenden:lightonocr'], True))
+                         (1, 'RTX 3090 Suprim', ['beenden:lightonocr'], True))
         self.assertEqual(self.z.starten('ninfer', ['beenden:lightonocr'], False)[0], 202)
-        self.z.akt.starten.assert_called_once_with('ninfer', karte=0)
+        self.z.akt.starten.assert_called_once_with('ninfer', karte=1)
 
     def test_ornith_plan_zaehlt_beide_karten_zusammen(self):
         p = self.z.plan('ornith-q5', 'starten')
@@ -154,10 +154,10 @@ class Dreikarten(unittest.TestCase):
     def test_ninfer_kommt_nie_auf_die_nebenkarte(self):
         self.roh['karten'][0]['belegt'] = 22300
         self.roh['karten'][1]['belegt'] = 23000
-        self.roh['verbraucher'] = [{'eintrag': 'ornith-q5', 'name': 'Ornith', 'mib_je_karte': {0: 22300},
+        self.roh['verbraucher'] = [{'eintrag': 'ornith-q5', 'name': 'Ornith', 'mib_je_karte': {1: 22300},
                                    'blockiert': None, 'schritt': {'id': 'beenden:ornith-q5', 'text': 'Ornith beenden'}}]
         p = self.z.plan('ninfer', 'starten')
-        self.assertIn(p['karte'], (0, 1))
+        self.assertEqual(p['karte'], 1)
         self.assertEqual([s['id'] for s in p['schritte']], ['beenden:ornith-q5'])
         self.assertTrue(p['genug_platz'])
 

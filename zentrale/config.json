@@ -12,7 +12,7 @@
     "logs": "C:\\LLM\\runtimes\\Strata-App\\logs",
     "arbeitsordner": "C:\\Workstation\\Arbeitsmaterial\\Strata-Chat"
   },
-  "monitor_puffer_grund": "14.10.2026: Auf der Karte mit dem Monitor (Suprim) belegt Windows schwankend Speicher (gemessen 0,6–0,9 GiB). Zentrale und Studio füllen sie nur so weit, dass danach noch 2 GiB frei bleiben, solange die andere Karte reicht; sonst geht es trotzdem dorthin (mit der üblichen Reserve).",
+  "monitor_puffer_grund": "14.10.2026 (Monitorkarte damals Suprim, seit 01.12.2026 die FE; erkannt wird sie live): Auf der Karte mit dem Monitor belegt Windows schwankend Speicher (gemessen 0,6–0,9 GiB). Zentrale und Studio füllen sie nur so weit, dass danach noch 2 GiB frei bleiben, solange die andere Karte reicht; sonst geht es trotzdem dorthin (mit der üblichen Reserve).",
   "karten": {
     "0": {
       "kurz": "RTX 3090 FE",
@@ -31,7 +31,7 @@
       "nebenkarte": true
     }
   },
-  "karten_grund": "Seit 22.10.2026 die RTX 3080 (20 GiB) als Nebenkarte, seit 23.10.2026 am M.2-Steckplatz (Bus 0x87 = 135 in `bus`, PCIe 4.0 x4, 6,6 GB/s gemessen; vorher USB4 am eGPU-Dock AG02, Bus 07, 3,1 GB/s): nur für Arbeiten, die ganz auf sie passen (LightOnOCR, Whisper); sie hat dort Vorrang, damit die 3090 frei bleiben. Ollama sieht sie nicht (Benutzervariablen CUDA_VISIBLE_DEVICES = UUIDs der 3090, OLLAMA_VULKAN=0), Strata, NInfer, PolyStrata, Fibo und ComfyUI nutzen sie nicht. Seit 14.10.2026 zwei RTX 3090 mit je 24 GiB. Steckplatz 02 = Founders Edition (Teilenummer 900-1G136-2510-000, 350 W, ohne Monitor), Steckplatz 04 = MSI Suprim (420 W, Monitor). Der Name gilt nur, wenn Steckplatz und gemessenes Kartenmodell passen. Keine Karte ist mehr für bestimmte Modelle reserviert: NInfer, LightOnOCR und Bilder nehmen die Karte, auf der sie passen; mehrere Modelle teilen sich eine Karte, wenn Platz ist.",
+  "karten_grund": "Seit 22.10.2026 die RTX 3080 (20 GiB) als Nebenkarte, seit 23.10.2026 am M.2-Steckplatz (Bus 0x87 = 135 in `bus`, PCIe 4.0 x4, 6,6 GB/s gemessen; vorher USB4 am eGPU-Dock AG02, Bus 07, 3,1 GB/s): nur für Arbeiten, die ganz auf sie passen (LightOnOCR, Whisper); sie hat dort Vorrang, damit die 3090 frei bleiben. Ollama sieht sie nicht (Benutzervariablen CUDA_VISIBLE_DEVICES = UUIDs der 3090, OLLAMA_VULKAN=0), Strata, NInfer, PolyStrata, Fibo und ComfyUI nutzen sie nicht. Seit 14.10.2026 zwei RTX 3090 mit je 24 GiB. Steckplatz 02 = Founders Edition (Teilenummer 900-1G136-2510-000, 350 W, seit 01.12.2026 mit Monitor), Steckplatz 04 = MSI Suprim (420 W, seit 01.12.2026 ohne Monitor und Hauptkarte, etwa 5 % schneller). Der Name gilt nur, wenn Steckplatz und gemessenes Kartenmodell passen. Keine Karte ist mehr für bestimmte Modelle reserviert: NInfer, LightOnOCR und Bilder nehmen die Karte, auf der sie passen; mehrere Modelle teilen sich eine Karte, wenn Platz ist.",
   "ollama": {
     "url": "http://127.0.0.1:11434",
     "programm": "C:\\Users\\sasch\\AppData\\Local\\Programs\\Ollama\\ollama.exe",
@@ -56,7 +56,7 @@
       "art": "ninfer",
       "gruppe": "Sprachmodelle",
       "name": "Qwen3.8 27B · NInfer 1",
-      "untertitel": "128K Kontext · RTX 3090 FE",
+      "untertitel": "128K Kontext · RTX 3090 Suprim",
       "wofuer": "Reasoning und Gegenprüfung. In DSH als „Qwen3.8-27B · NInfer 128K“ auswählbar.",
       "farbe": "#4453C8",
       "programm": "C:\\Users\\sasch\\Documents\\Codex\\2026-09-15\\ek\\outputs\\Lokale-LLM\\runtime\\ninfer-3090-v0.6.1\\ninfer-rtx3090-windows-x64-0.6.1-rtx3090\\ninfer-serve.exe",
@@ -94,9 +94,9 @@
         "--cors"
       ],
       "karten": ["RTX 3090"],
-      "feste_karte": 0,
+      "feste_karte": 1,
       "bedarf_je_karte_mib": 22300,
-      "karten_grund": "NInfer ist für die RTX 3090 gebaut (ninfer-rtx3090). Die Zentrale startet es auf der gewählten Karte (CUDA_VISIBLE_DEVICES, dann ist sie „--device 0“). Seit 29.10.2026 fest auf Karte 0 (RTX 3090 FE); Wunsch Sascha: zwei NInfer, je eine Karte.",
+      "karten_grund": "NInfer ist für die RTX 3090 gebaut (ninfer-rtx3090). Die Zentrale startet es auf der gewählten Karte (CUDA_VISIBLE_DEVICES, dann ist sie „--device 0“). Seit 29.10.2026 zwei NInfer, je eine Karte (Wunsch Sascha). Seit 01.12.2026 (Sascha: Monitor bleibt an der FE, Hauptkarte ist die Suprim) fest auf Karte 1 (Suprim, ohne Monitor), vorher auf der FE.",
       "startzeit_max_s": 240
     },
     {
@@ -104,8 +104,8 @@
       "art": "ninfer",
       "gruppe": "Sprachmodelle",
       "name": "Qwen3.8 27B · NInfer 2",
-      "untertitel": "96K Kontext · RTX 3090 Suprim (Monitorkarte)",
-      "wofuer": "Zweite unabhängige Qwen-27B-Instanz für parallele Aufgaben; in DSH als „NInfer 2 (Suprim, 96K)“. OpenAI-API auf Port 8081.",
+      "untertitel": "96K Kontext · RTX 3090 FE (Monitorkarte)",
+      "wofuer": "Zweite unabhängige Qwen-27B-Instanz für parallele Aufgaben; in DSH als „NInfer 2 (Suprim, 96K)“ (Name in DSH noch alt; seit 01.12.2026 auf der FE). OpenAI-API auf Port 8081.",
       "farbe": "#6F5BD0",
       "programm": "C:\\Users\\sasch\\Documents\\Codex\\2026-09-15\\ek\\outputs\\Lokale-LLM\\runtime\\ninfer-3090-v0.6.1\\ninfer-rtx3090-windows-x64-0.6.1-rtx3090\\ninfer-serve.exe",
       "modelldatei": "C:\\Users\\sasch\\Documents\\Codex\\2026-09-15\\ek\\outputs\\Lokale-LLM\\models\\ninfer-qwen38-27b\\v2-hf\\qwen3_8_27b.ninfer",
@@ -142,7 +142,7 @@
         "--cors"
       ],
       "karten": ["RTX 3090"],
-      "feste_karte": 1,
+      "feste_karte": 0,
       "bedarf_je_karte_mib": 21200,
       "bedarf_hinweis": "Gemessen 29.10.2026 auf der Suprim: 21.164 MiB (96K, INT8-KV, MTP); daneben Windows 1,9 GiB, frei 1,5 GiB.",
       "startzeit_max_s": 240
@@ -274,6 +274,43 @@
       "eingebaut_grund": "14.11.2026, Auftrag Sascha: Edge0-145B Q3_K als zusätzlichen Eintrag auf einer RTX 3090 nach Kartenwahl einbauen."
     },
     {
+      "id": "inkling-2-mini",
+      "art": "polystrata",
+      "gruppe": "Sprachmodelle",
+      "name": "Inkling 2 Mini · SQ-20 · Strata",
+      "untertitel": "26B, 5,4B aktiv · 128K · mit Bildern · eine RTX 3090",
+      "wofuer": "Schnelles Modell auf einer Karte – zweite Karte bleibt frei. Gemessen 26.11.2026: 84–86 Token/s Text, 83 Code, 71 nach 32K, Einlesen 2.070–2.430 Token/s. Variante „mit DSpark“: Code 100 Token/s, Text 73. Bilder liest Strata auf dem Prozessor (über 0,8 MP verkleinert). OpenAI-API auf Port 8114.",
+      "farbe": "#3F7CAC",
+      "python": "C:\\LLM\\runtimes\\Strata-0.2.21\\terminal\\.venv\\Scripts\\python.exe",
+      "server_skript": "C:\\LLM\\runtimes\\Strata-0.2.21\\terminal\\serve\\server.py",
+      "engine": "C:\\LLM\\runtimes\\Strata-0.2.21-data\\components\\shapes\\inkling2\\engine\\0.1.69-windows-x86_64-cuda-cuda13\\strata-inkling.exe",
+      "konfig": "C:\\LLM\\runtimes\\Strata-0.2.21\\terminal\\strata-inkling-2-mini-sq-20.json",
+      "varianten": [
+        {
+          "id": "1gpu-128k",
+          "name": "eine Karte · 128K · ohne DSpark",
+          "standard": true
+        },
+        {
+          "id": "1gpu-128k-dspark",
+          "name": "eine Karte · 128K · mit DSpark (Code schneller, Text langsamer)",
+          "konfig": "C:\\LLM\\runtimes\\Strata-0.2.21\\terminal\\strata-inkling-2-mini-sq-20-dspark.json"
+        }
+      ],
+      "modell": "inkling-2-mini-sq-20",
+      "port": 8114,
+      "fit_max_tokens": true,
+      "karten": [
+        "RTX 3090"
+      ],
+      "bedarf_je_karte_mib": 22500,
+      "bedarf_grund": "26.11.2026 gemessen auf der FE (neben 0,8 GiB ComfyUI-Grundlast): ohne DSpark ~21.400 MiB, mit DSpark ~22.500 MiB. Alle 3.072 Experten (15,7 GB) und der Rumpf (3,7 GB) liegen auf der Karte; den Kontextspeicher verteilt die Engine selbst nach freiem Platz (Auto Host KV Offload: 44.500–65.800 Token auf der Karte, der Rest im Arbeitsspeicher).",
+      "ram_bedarf_gib": 8,
+      "ram_grund": "26.11.2026: Kontextspeicher im Arbeitsspeicher 2,0–2,7 GiB bei 128K, dazu Server und Gesprächsspeicher; noch nicht über die Zentrale nachgemessen.",
+      "startzeit_max_s": 300,
+      "eingebaut_grund": "26.11.2026, Auftrag Sascha (Weg „Strata 0.2.21“, dann „Ja, auf 0.2.22 heben“, „ja SQ-20 laden“): Inkling 2 Mini SQ-20 über die Strata-Testinstallation C:\\LLM\\runtimes\\Strata-0.2.21 (seit 26.11. Code v0.2.22, Engine 0.1.69), eigene Inkling-Engine strata-inkling 0.1.69 im Komponentenordner Strata-0.2.21-data\\components, Modell in C:\\LLM\\models\\Inkling-2-Mini (SHA-256 geprüft). Art polystrata: eigener Dienst, die Zentrale wählt die Karte."
+    },
+    {
       "id": "flash-next-strata",
       "art": "strata",
       "gruppe": "Sprachmodelle",
@@ -327,8 +364,8 @@
       "port": 8095,
       "fit_max_tokens": true,
       "fit_max_tokens_grund": "18.10.2026, Auftrag Sascha nach dem Pac-Man-Test über DSH: Strata startet mit --fit-max-tokens. Passt Verlauf + verlangte Antwortlänge (max_tokens) nicht in den Kontext, kürzt Strata die Antwortlänge auf den Restplatz, statt mit 400 abzulehnen. DSH schickt immer die volle Antwortgrenze und kürzt nicht selbst (im Test brach Q4 bei 66.103 Token Verlauf + 65.536 ab); gilt ebenso für Hermes und die Werkstatt.",
-      "bedarf_mib": {"0": 23400, "1": 22000},
-      "bedarf_grund": "Seit 20.10.2026 hängt der Monitor wieder an der Suprim (Karte 1, Sascha bestätigt): Reserven --vram-reserve-mib 700 (FE) und --vram-reserve-later-mib 1800 (Suprim) in allen drei Strata-Einstellungen, Bedarf wie bis 16.10.2026. Gemessen mit Strata-Code v0.2.1.3 / Engine 0.1.45.3: 128K 23.361 (FE) + 23.358 MiB (Suprim), 84 % der Experten auf den Karten, 115–117 Token/s Text, 159–179 Code, 70K 3.895 Token/s, Bild 1,6 s; Q4 86–93 / 100–117 / 2.673 (Engine 0.1.46 liest 3–4 % langsamer ein, nicht übernommen). 16.–20.10.2026: Monitor an der FE (Karte 0, ~0,9–1 GiB Windows & Programme): Reserven --vram-reserve-mib 1800 (FE) und --vram-reserve-later-mib 1000 (Suprim) in allen drei Strata-Einstellungen. Gemessen 128K: 22.677 MiB auf der FE (davon ~0,85 GiB Programme) + 23.103 MiB Suprim, 92–97 Token/s Text, 122–147 Code, 70.595 Token in 19,6 s (3.609 Token/s), Bild 1,8 s; Q4: 22.735 + 22.928 MiB, 89–93 / 97–103, 2.591 Token/s. Davor (Monitor an der Suprim) 23.400 + 22.000. Bis 16.10.2026: Seit 14.10.2026 Strata 0.1.44.1 mit --vram-reserve-later-mib 1800 (Monitorkarte Suprim braucht Luft, sonst lagert Windows aus: 16–19 statt 112 Token/s). Gemessen 128K: 23.382 MiB (FE) + 22.324 MiB (Suprim, dort 1 GiB frei), 20.633 Experten auf den Karten (84 %), 112–113 Token/s Text, 145–162 Token/s Code, 70.093 Token Prompt in 19 s (3.675 Token/s), Bild 2,1 s. Mit 0.1.39 vorher: 23.380 + 23.422 MiB, 86 %, 92–95 Token/s. Strata füllt den freien Platz selbst (Experten-Zwischenspeicher); der Bedarf sorgt dafür, dass vorher beide Karten praktisch frei sind. Vorher (3090 + 3080): 23.500 + 19.400 MiB.",
+      "bedarf_mib": {"0": 22700, "1": 23200},
+      "bedarf_grund": "Seit 01.12.2026 hängt der Monitor an der FE (Sascha: bleibt so, Suprim ist Hauptkarte): Reserven --vram-reserve-mib 1800 (FE) und --vram-reserve-later-mib 1000 (Suprim) in allen Einstellungen der Zentrale, auch in den beiden der Installation 0.2.21; Bedarf wie 16.–20.10.2026 (22.700 FE + 23.200 Suprim), Messung siehe PLAN.md 01.12.2026. Vorher: Seit 20.10.2026 hängt der Monitor wieder an der Suprim (Karte 1, Sascha bestätigt): Reserven --vram-reserve-mib 700 (FE) und --vram-reserve-later-mib 1800 (Suprim) in allen drei Strata-Einstellungen, Bedarf wie bis 16.10.2026. Gemessen mit Strata-Code v0.2.1.3 / Engine 0.1.45.3: 128K 23.361 (FE) + 23.358 MiB (Suprim), 84 % der Experten auf den Karten, 115–117 Token/s Text, 159–179 Code, 70K 3.895 Token/s, Bild 1,6 s; Q4 86–93 / 100–117 / 2.673 (Engine 0.1.46 liest 3–4 % langsamer ein, nicht übernommen). 16.–20.10.2026: Monitor an der FE (Karte 0, ~0,9–1 GiB Windows & Programme): Reserven --vram-reserve-mib 1800 (FE) und --vram-reserve-later-mib 1000 (Suprim) in allen drei Strata-Einstellungen. Gemessen 128K: 22.677 MiB auf der FE (davon ~0,85 GiB Programme) + 23.103 MiB Suprim, 92–97 Token/s Text, 122–147 Code, 70.595 Token in 19,6 s (3.609 Token/s), Bild 1,8 s; Q4: 22.735 + 22.928 MiB, 89–93 / 97–103, 2.591 Token/s. Davor (Monitor an der Suprim) 23.400 + 22.000. Bis 16.10.2026: Seit 14.10.2026 Strata 0.1.44.1 mit --vram-reserve-later-mib 1800 (Monitorkarte Suprim braucht Luft, sonst lagert Windows aus: 16–19 statt 112 Token/s). Gemessen 128K: 23.382 MiB (FE) + 22.324 MiB (Suprim, dort 1 GiB frei), 20.633 Experten auf den Karten (84 %), 112–113 Token/s Text, 145–162 Token/s Code, 70.093 Token Prompt in 19 s (3.675 Token/s), Bild 2,1 s. Mit 0.1.39 vorher: 23.380 + 23.422 MiB, 86 %, 92–95 Token/s. Strata füllt den freien Platz selbst (Experten-Zwischenspeicher); der Bedarf sorgt dafür, dass vorher beide Karten praktisch frei sind. Vorher (3090 + 3080): 23.500 + 19.400 MiB.",
       "ram_bedarf_gib": 42,
       "startzeit_max_s": 300
     },
@@ -396,8 +433,8 @@
       "id": "qwen27-unsloth",
       "art": "llamacpp",
       "gruppe": "Sprachmodelle",
-      "name": "Qwen3.8 27B · Unsloth Q4 · RTX 3090 FE",
-      "untertitel": "UD-Q4_K_XL · 128K · mit Bildern · Denkstufe wählbar · fest auf der RTX 3090 FE",
+      "name": "Qwen3.8 27B · Unsloth Q4 · RTX 3090 Suprim",
+      "untertitel": "UD-Q4_K_XL · 128K · mit Bildern · Denkstufe wählbar · fest auf der RTX 3090 Suprim",
       "wofuer": "Genaueres dichtes Qwen 27B (Unsloth UD-Q4_K_XL, nicht unzensiert) mit MTP für Wissensarbeit: liest lange Texte 45–50 % schneller ein als NInfer und schreibt etwa gleich schnell; Bilder über den Bildteil im Arbeitsspeicher (~7–10 s je Bild). In DSH als Anbieter „Qwen 27B Q4 – FE (128K)“; OpenAI-API auf Port 8106.",
       "farbe": "#3F7F5F",
       "programm": "C:\\LLM\\runtimes\\llama-b12549-cuda\\llama-server.exe",
@@ -406,7 +443,7 @@
       "modell_id": "qwen3.8-27b-unsloth-q4kxl",
       "port": 8106,
       "karten": ["RTX 3090"],
-      "feste_karte": 0,
+      "feste_karte": 1,
       "argumente": ["-ngl", "99", "-c", "131072", "-np", "1", "-fa", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--no-mmproj-offload", "--jinja", "--chat-template-kwargs", "{\"reasoning_effort\":\"low\"}", "--spec-type", "draft-mtp", "--spec-draft-n-max", "3", "--no-webui"],
       "varianten": [
         {"id": "low", "name": "Denkstufe niedrig (schneller)", "standard": true, "kennung": "reasoning_effort:low", "argumente": ["-ngl", "99", "-c", "131072", "-np", "1", "-fa", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--no-mmproj-offload", "--jinja", "--chat-template-kwargs", "{\"reasoning_effort\":\"low\"}", "--spec-type", "draft-mtp", "--spec-draft-n-max", "3", "--no-webui"]},
@@ -414,7 +451,7 @@
       ],
       "bedarf_je_karte_mib": 23000,
       "bedarf_hinweis": "Gemessen 30.10.2026 auf der RTX 3090 FE (128K, q8-Cache, MTP, Bildteil im Arbeitsspeicher): 22.716 MiB nach dem Start, 22.760 MiB nach 72K Token Einlesen und einem Bild; keine Auslagerung in den Arbeitsspeicher (Shared 402–444 MiB = Grundwert).",
-      "karten_grund": "30.10.2026 (Sascha: „Ja, bauen lassen“): fest auf der FE (Karte 0, ohne Monitor). Auf der Suprim mit Monitor (Windows ~2 GiB) passen 128K nicht. Kommt der Monitor an die FE, muss der Kontext kleiner werden.",
+      "karten_grund": "Seit 01.12.2026 (Sascha: Monitor bleibt an der FE, Hauptkarte ist die Suprim) fest auf der Suprim (Karte 1). Vorher: 30.10.2026 (Sascha: „Ja, bauen lassen“): fest auf der FE (Karte 0, ohne Monitor). Auf der Suprim mit Monitor (Windows ~2 GiB) passen 128K nicht. Kommt der Monitor an die FE, muss der Kontext kleiner werden.",
       "mtp_grund": "Die Unsloth-Datei enthält den MTP-Kopf (blk.64.nextn); draft-mtp mit 3 Vorschlägen wie bei qwen27-abl. Gemessen auf der FE: Schreiben 54,6 / 54,6 / 53,5 / 41,9 Token/s (kurz / nach 8K / 34K / 72K), Einlesen 1.356 / 1.210 / 994 Token/s; NInfer 52,8 / 55,8 / 52,3 / 46,0 und 907 / 824 / 706.",
       "startzeit_max_s": 180
     },
@@ -422,8 +459,8 @@
       "id": "daisyrose-27b",
       "art": "llamacpp",
       "gruppe": "Sprachmodelle",
-      "name": "DaisyRose 27B · Q4_K_M · RTX 3090 FE",
-      "untertitel": "RL-Finetune von Qwen3.8 27B · 128K · mit Bildern · Denkstufe wählbar · fest auf der RTX 3090 FE",
+      "name": "DaisyRose 27B · Q4_K_M · RTX 3090 Suprim",
+      "untertitel": "RL-Finetune von Qwen3.8 27B · 128K · mit Bildern · Denkstufe wählbar · fest auf der RTX 3090 Suprim",
       "wofuer": "Qwen3.8 27B von RadixArk nur per Reinforcement Learning nachtrainiert, laut Hersteller besser bei Agenten- und Terminalaufgaben (Terminal Bench 4.1 12,0 statt 5,6; IFBench 82,4 statt 79,5). Gebaut wie „Qwen 27B Q4 – FE“: MTP, Bildteil im Arbeitsspeicher; schreibt 72–73 Token/s (57 bei 60K), liest 1.374 Token/s ein (1.094 bei 60K). Braucht llama-server b12549 (zusammengelegte Tensoren). In DSH als Anbieter „DaisyRose 27B – FE (128K)“; OpenAI-API auf Port 8111.",
       "farbe": "#B5577A",
       "programm": "C:\\LLM\\runtimes\\llama-b12549-cuda\\llama-server.exe",
@@ -432,7 +469,7 @@
       "modell_id": "daisyrose-27b-q4km",
       "port": 8111,
       "karten": ["RTX 3090"],
-      "feste_karte": 0,
+      "feste_karte": 1,
       "argumente": ["-ngl", "99", "-c", "131072", "-np", "1", "-fa", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--no-mmproj-offload", "--jinja", "--chat-template-kwargs", "{\"reasoning_effort\":\"medium\"}", "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.0", "--spec-type", "draft-mtp", "--spec-draft-n-max", "3", "--no-webui"],
       "varianten": [
         {"id": "medium", "name": "Denkstufe mittel", "standard": true, "kennung": "reasoning_effort:medium", "argumente": ["-ngl", "99", "-c", "131072", "-np", "1", "-fa", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--no-mmproj-offload", "--jinja", "--chat-template-kwargs", "{\"reasoning_effort\":\"medium\"}", "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.0", "--spec-type", "draft-mtp", "--spec-draft-n-max", "3", "--no-webui"]},
@@ -442,7 +479,61 @@
       "argumente_grund": "19.11.2026 (Sascha: „ja lad mal Xylolabs runter“): Xylolabs/DaisyRose-27B-GGUF Q4_K_M (SHA-256 ce34fbc0…ca8d geprüft, imatrix, Unsloth-UD-Layout, MTP-Kopf in voller Dateigenauigkeit) und Bildteil Q8_0 (22d95bf1…01c7 geprüft). Sampling laut Modellkarte 1,0 / 0,95 / 20 / 0. Die Vorlage kennt reasoning_effort xhigh (Standard), medium, low; enable_thinking false schaltet Denken ab.",
       "bedarf_je_karte_mib": 23000,
       "bedarf_hinweis": "Gemessen 19.11.2026 auf der RTX 3090 FE (128K, q8-Cache, MTP, Bildteil im Arbeitsspeicher): 22.249 MiB nach dem Start, 22.289 MiB nach 60K Token Einlesen und einem Bild.",
-      "karten_grund": "Wie qwen27-unsloth fest auf der FE (Karte 0, ohne Monitor); auf der Suprim mit Monitor passen 128K nicht.",
+      "karten_grund": "Wie qwen27-unsloth seit 01.12.2026 (Sascha: Monitor bleibt an der FE, Hauptkarte ist die Suprim) fest auf der Suprim (Karte 1, ohne Monitor); auf der Karte mit Monitor passen 128K nicht. Vorher fest auf der FE.",
+      "startzeit_max_s": 180
+    },
+    {
+      "id": "qwen-concept-27b",
+      "art": "llamacpp",
+      "gruppe": "Sprachmodelle",
+      "name": "Qwen Concept 27B · Q4_K_M · RTX 3090 Suprim",
+      "untertitel": "Qwen3.8 27B mit neun umgeschriebenen Gewichten · 128K · mit Bildern · im Test · fest auf der RTX 3090 Suprim",
+      "wofuer": "Qwen3.8 27B von Concept Country: neun Down-Projektionen (Schichten 32–48) direkt umgeschrieben, ohne Training. Laut Hersteller 27–54 % weniger Denken bei besseren Werten (gemessen mit Q8; Q4 ungeprüft). Gebaut wie „Qwen 27B Q4 – FE“: MTP, Bildteil des normalen Qwen 27B im Arbeitsspeicher. Test gegen Qwen 27B und DaisyRose. OpenAI-API auf Port 8115.",
+      "farbe": "#5F7F3F",
+      "programm": "C:\\LLM\\runtimes\\llama-b12549-cuda\\llama-server.exe",
+      "modelldatei": "C:\\LLM\\models\\Qwen-Concept-27B\\qwen-concept-27b-Q4_K_M.gguf",
+      "mmproj": "C:\\LLM\\models\\Qwen3.8-27B-GSQ-RCO\\mmproj-Qwen3.8-27B-BF16.gguf",
+      "modell_id": "qwen-concept-27b-q4km",
+      "port": 8115,
+      "karten": ["RTX 3090"],
+      "feste_karte": 1,
+      "argumente": ["-ngl", "99", "-c", "131072", "-np", "1", "-fa", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--no-mmproj-offload", "--jinja", "--chat-template-kwargs", "{\"reasoning_effort\":\"xhigh\"}", "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.0", "--spec-type", "draft-mtp", "--spec-draft-n-max", "3", "--no-webui"],
+      "varianten": [
+        {"id": "xhigh", "name": "Denkstufe sehr hoch (Standard des Modells)", "standard": true, "kennung": "reasoning_effort:xhigh", "argumente": ["-ngl", "99", "-c", "131072", "-np", "1", "-fa", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--no-mmproj-offload", "--jinja", "--chat-template-kwargs", "{\"reasoning_effort\":\"xhigh\"}", "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.0", "--spec-type", "draft-mtp", "--spec-draft-n-max", "3", "--no-webui"]},
+        {"id": "low", "name": "Denkstufe niedrig (schneller)", "kennung": "reasoning_effort:low", "argumente": ["-ngl", "99", "-c", "131072", "-np", "1", "-fa", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--no-mmproj-offload", "--jinja", "--chat-template-kwargs", "{\"reasoning_effort\":\"low\"}", "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.0", "--spec-type", "draft-mtp", "--spec-draft-n-max", "3", "--no-webui"]}
+      ],
+      "argumente_grund": "01.12.2026 (Sascha: „Anschauen, runterladen, testen … nutze die Suprim“): ConceptCountry/qwen-concept-27b, gguf/qwen-concept-27b-Q4_K_M.gguf (SHA-256 80f86009…f771 laut SHA256SUMS). Die Datei enthält den MTP-Kopf (qwen35.nextn_predict_layers 1, 65 Blöcke); ein eigener Bildteil fehlt, geändert sind nur Sprachschichten, darum der Bildteil des normalen Qwen 27B. Sampling wie Qwen 27B laut GGUF 1,0 / 0,95 / 20. Die Vorlage kennt nur xhigh (Standard), medium, low – „high“ wirft einen Fehler (die Unsloth-Vorlage des Basismodells setzt high still auf xhigh).",
+      "bedarf_je_karte_mib": 22300,
+      "bedarf_hinweis": "Geschätzt 01.12.2026 aus qwen27-unsloth (22.716 MiB mit der 0,75 GB größeren UD-Q4_K_XL); nach dem ersten Start messen.",
+      "karten_grund": "01.12.2026: Monitor hängt jetzt an der FE, die Suprim ist frei; Sascha: „Nutze die Suprim“.",
+      "startzeit_max_s": 180
+    },
+    {
+      "id": "flyx-concept-27b",
+      "art": "llamacpp",
+      "starter": "flyx",
+      "gruppe": "Sprachmodelle",
+      "name": "Qwen Concept 27B · FLYX · RTX 3090 Suprim",
+      "untertitel": "FLYX 0.2.3 · MTP · Kontext wählbar 64K / 128K / 256K · mit Bildern · fest auf der RTX 3090 Suprim",
+      "wofuer": "Dieselbe Modelldatei wie bei qwen-concept-27b. Auf der Suprim schrieb FLYX im Test etwa 1,2–1,6-mal so schnell wie llama-server und las mit etwa 0,7-facher Geschwindigkeit ein. OpenAI-API auf Port 8116.",
+      "farbe": "#2F6F8F",
+      "programm": "C:\\LLM\\runtimes\\FLYX\\v0.2.3\\flyx-0.2.3-windows-x86_64-cuda13\\bin\\flyx.exe",
+      "modelldatei": "C:\\LLM\\models\\Qwen-Concept-27B\\qwen-concept-27b-Q4_K_M.gguf",
+      "mmproj": "C:\\LLM\\models\\Qwen3.8-27B-GSQ-RCO\\mmproj-Qwen3.8-27B-BF16.gguf",
+      "modell_id": "qwen-concept-27b-flyx",
+      "port": 8116,
+      "karten": ["RTX 3090"],
+      "feste_karte": 1,
+      "argumente": ["--sessions", "1", "--ctx", "131072", "--drafter", "mtp"],
+      "varianten": [
+        {"id": "64k", "name": "64K Kontext (ganz auf der Karte)", "kennung": "--ctx 65536", "argumente": ["--sessions", "1", "--ctx", "65536", "--drafter", "mtp"], "bedarf_je_karte_mib": 20500},
+        {"id": "128k", "name": "128K Kontext", "standard": true, "kennung": "--ctx 131072", "argumente": ["--sessions", "1", "--ctx", "131072", "--drafter", "mtp"], "bedarf_je_karte_mib": 23000},
+        {"id": "256k", "name": "256K Kontext (ab 88K im Arbeitsspeicher, 7 GB)", "kennung": "--ctx 262144", "argumente": ["--sessions", "1", "--ctx", "262144", "--drafter", "mtp"], "bedarf_je_karte_mib": 23500}
+      ],
+      "argumente_grund": "01.12.2026: FLYX 0.2.3 mit einer Sitzung, MTP und dem Bildteil des normalen Qwen 27B. Die Variante bestimmt die Kontextgröße.",
+      "bedarf_je_karte_mib": 23000,
+      "bedarf_hinweis": "Am 01.12.2026 gemessen. FLYX belegte bei 128K nach dem Start 17,7 GB und bei 256K nach 200K Token 23,3 GB. Es nimmt beim Start den freien Grafikspeicher als Budget und wächst mit dem Kontext. Für die Planung zählt der Höchstbedarf je Variante.",
+      "karten_grund": "01.12.2026: Fest auf der Suprim (Karte 1), auf der FLYX gemessen wurde. Der Monitor bleibt an der FE.",
       "startzeit_max_s": 180
     },
     {
@@ -461,13 +552,58 @@
       "argumente": ["-ngl", "99", "-c", "262144", "-np", "1", "-fa", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--jinja", "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.0", "--no-webui"],
       "varianten": [
         {"id": "256k", "name": "256K Kontext (Höchstwert des Modells)", "standard": true, "kennung": "-c 262144", "argumente": ["-ngl", "99", "-c", "262144", "-np", "1", "-fa", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--jinja", "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.0", "--no-webui"], "bedarf_je_karte_mib": 23800},
-        {"id": "128k-suprim", "name": "128K Kontext · fest auf der Suprim (Monitorkarte)", "kennung": "-ub 256", "argumente": ["-ngl", "99", "-c", "131072", "-np", "1", "-fa", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--jinja", "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.0", "-ub", "256", "--no-webui"], "bedarf_je_karte_mib": 21800, "feste_karte": 1},
+        {"id": "128k-fe", "name": "128K Kontext · fest auf der FE (Monitorkarte)", "kennung": "-ub 256", "argumente": ["-ngl", "99", "-c", "131072", "-np", "1", "-fa", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--jinja", "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.0", "-ub", "256", "--no-webui"], "bedarf_je_karte_mib": 21800, "feste_karte": 0},
         {"id": "128k", "name": "128K Kontext", "kennung": "-c 131072", "argumente": ["-ngl", "99", "-c", "131072", "-np", "1", "-fa", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--jinja", "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0.0", "--no-webui"], "bedarf_je_karte_mib": 22500}
       ],
       "argumente_grund": "18.11.2026 (Sascha: „Ja, vorbereiten“): Einstellungen laut Modellkarte (--jinja Pflicht, keine eigene Vorlage, Temperatur 1,0 / Top-P 0,95 / Top-K 20 / Min-P 0). Datei aus Apexintelligence-AI/Apex-35B-V1.0-GGUF, SHA-256 c3b92d94…3355 geprüft. Kein Bildteil im Repo. MTP-Schicht vorhanden, bleibt aus.",
       "mtp_grund": "24.11.2026 gemessen (Sascha: „Ja, messen“), 128K auf der FE, draft-mtp mit 3 Vorschlägen: Schreiben Text 167 statt 168 Token/s, Code 189 statt 168, nach 32K 142 statt 128; Einlesen 2.941 statt 3.227 Token/s; 23.160 statt 22.034 MiB (+1,1 GiB). Damit passten 256K und die Suprim-Wahl nicht mehr auf eine RTX 3090 – nicht eingeschaltet.",
       "bedarf_je_karte_mib": 23800,
       "bedarf_hinweis": "Gemessen 18.11.2026 auf der RTX 3090 FE (q8-Cache): 256K 23.778 MiB nach dem Start, 23.802 MiB nach 240K Token Einlesen (geteilter Speicher 352 MiB = Grundwert, keine Auslagerung); 128K 22.034 MiB. 256K passt nur auf eine Karte ohne Monitor.",
+      "startzeit_max_s": 180
+    },
+    {
+      "id": "apex-35b-miniplus",
+      "art": "llamacpp",
+      "gruppe": "Sprachmodelle",
+      "name": "Apex-35B · APEX-I MiniPlus · für 20 GB",
+      "untertitel": "15,2 GB · 128K · ohne Bilder · RTX 3080, sonst eine RTX 3090 · im Test",
+      "wofuer": "Kleinere Fassung von Apex-35B (IsValorum APEX-I MiniPlus V2.1, gemischte Genauigkeit, MTP-Schicht enthalten) für eine 20-GB-Karte. Kandidat für die Praxis-Box neben Qwen 27B IQ3_S; Test in Praxis-OS. OpenAI-API auf Port 8113.",
+      "farbe": "#7A5C99",
+      "programm": "C:\\LLM\\runtimes\\llama-b11838-cuda\\llama-server.exe",
+      "modelldatei": "C:\\LLM\\models\\Apex-35B\\APEX-I-MiniPlus-V2.1\\Apex-35B-V1.0-APEX-I-MiniPlus-V2.1.gguf",
+      "modell_id": "apex-35b-miniplus",
+      "port": 8113,
+      "karten": [
+        "RTX 3080",
+        "RTX 3090"
+      ],
+      "argumente": [
+        "-ngl",
+        "99",
+        "-c",
+        "131072",
+        "-np",
+        "1",
+        "-fa",
+        "on",
+        "--cache-type-k",
+        "q8_0",
+        "--cache-type-v",
+        "q8_0",
+        "--jinja",
+        "--temp",
+        "1.0",
+        "--top-p",
+        "0.95",
+        "--top-k",
+        "20",
+        "--min-p",
+        "0.0",
+        "--no-webui"
+      ],
+      "argumente_grund": "25.11.2026 (Sascha: „beide vorbereiten … Apex MiniPlus downloaden“): Datei aus IsValorum/Apex-35B-V1.0-APEX-I-MiniPlus-V2.1-GGUF, Revision f9fe506a, SHA-256 50dacd42…8e36 geprüft. Einstellungen wie apex-35b laut Modellkarte. Kein Bildteil im Repo. MTP zunächst aus, nach erster Messung prüfen.",
+      "bedarf_je_karte_mib": 18500,
+      "bedarf_hinweis": "Geschätzt 25.11.2026: Datei 14,2 GiB plus 128K q8-Cache und Puffer wie bei apex-35b (~2,3 GiB); nach dem ersten Start messen.",
       "startzeit_max_s": 180
     },
     {
