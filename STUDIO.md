@@ -103,6 +103,21 @@ Die Tasten `1`–`5` löschen mit einem optionalen Grund: Hände, Gesicht, Schri
 Das Studio speichert den Grund nach erfolgreichem Löschen mit relativer Datei, UTC-Zeit und kompakten
 Modelldaten in `werkstatt\daten\studio_ausschuss.jsonl`.
 
+### Neues Bild über Cloud (kie.ai)
+
+Unter **Cloud (kie.ai)** zuerst den Bestand einrichten und Cloud einschalten. Die Werkstatt zeigt an, ob sie den
+Schlüssel lesen kann. Dort lassen sich Guthaben, Verbrauch, Reservierungen und die Grenzen je Auftrag und Monat
+prüfen. Die Grenzen sind Schätzgrenzen. Das Guthaben bei kie.ai ist die harte Obergrenze.
+
+Ein neues Formular startet mit **Lokal (Qwen-Image 2.1)**. Für ein Bild über kie.ai unter **Rechnen mit** Nano Banana Pro
+oder GPT Image 2.6 wählen und **Angebot holen** anklicken. Strg+Enter holt ebenfalls das Angebot. Erst der Knopf mit
+dem Preis bzw. der Reservierung bestellt. Ein Angebot verfällt nach zehn Minuten oder bei einer Formularänderung.
+Diese beiden Profile rechnen je Bestellung ein neues Bild aus Text.
+
+Die Cloud-Auftragsleiste zeigt den Versand und die Abrechnung. **Stand abfragen** und **Datei laden** holen einen
+bestehenden Auftrag nach. Bei unklarem Versand bleibt die Reservierung erhalten. Eine Preisabweichung sperrt weitere
+Bestellungen für das Modell und hält wartende Aufträge an.
+
 ### Bearbeiten im Detail
 
 - Vorlagen im Text als „Bild 1“, „Bild 2“ … ansprechen (Qwen sieht sie intern als `<image1>`, `<image2>`; beides
@@ -950,6 +965,9 @@ Befunde zu „Figur in neue Szene“ und „Logo aufbringen“ (24.09.2026, Turb
 - Bibliothek: Suche in Prompts, Filter nach Projekt und Bild/Video; Verschieben zwischen Projekten; „In den
   Papierkorb“ (Windows-Papierkorb, rückholbar). Bilder von außerhalb des Studios zeigt die Werkstatt nur, wenn sie
   selbst gewählt wurden oder ein Studio-Bild auf sie verweist.
+- Cloud-Ergebnisse liegen im Projekt unter `Bild-c_<Auftragskennung>_1.<Endung>` mit Begleitdatei. Kachel und
+  Großansicht zeigen Modell, Anbieter und Credits. Die Bibliothek lässt sich nach Modell filtern. Die beiden
+  Wiederholknöpfe öffnen das Cloud-Formular und holen ein frisches Angebot. Das wiederholte Bild fällt anders aus.
 
 ## 10. Schnittstelle für Agenten
 
@@ -964,6 +982,12 @@ Am einfachsten über das Skript des Skills (`studio.py`, siehe Skill). Direkt:
   `ausformulieren_sekunden` …), `comfy` (`laeuft`, `ordner_ok`), `projekte`, `auftraege`. Die `…_verfuegbar`-Angaben
   prüfen, ob die Modelldateien in ComfyUI liegen.
 - `GET /api/studio/bibliothek` → alle Dateien mit `info` (Begleitdaten).
+- `GET /api/studio/cloud` → Einrichtung, Modelle, Kostenbuch und Auftragsleiste. Mit `?id=<Auftragskennung>` lässt
+  sich ein einzelner Auftrag abrufen. `POST /api/studio/cloud` braucht `X-Werkstatt: 1`. Zuerst `aktion: "angebot"`
+  mit `modell_id`, `stufe`, `art: "bild"`, `prompt`, `format` und `projekt` senden. Nach Freigabe des konkreten
+  Angebots `aktion: "bestellen"` mit `angebot_id` senden. Dieselbe Angebotskennung liefert dieselben Aufträge.
+  Bei einer unterbrochenen Bestätigung liest `aktion: "angebot_stand"` mit `angebot_id`, ob bereits Aufträge
+  zum Angebot vorliegen. Liegt noch kein Auftrag vor, braucht die nächste Bestellung ein neues Angebot.
 - `POST /api/studio` mit Kopfzeile **`X-Werkstatt: 1`** und JSON `{"aktion": …}`:
 
 | Aktion | Felder | Antwort |

@@ -971,6 +971,17 @@ a.knopf { text-decoration: none; }
 .st-looks-gruppen .leise { min-width: 46px; }
 .st-look-chip.aktiv { border-color: var(--linie-aktiv); background: var(--akzent-hauch); color: var(--akzent); }
 .st-looks-hinweis, .st-ausschuss-zeile { margin-top: 8px; }
+.st-cloud-inhalt, .st-cloud-angebot { display: grid; gap: 8px; min-width: 0; }
+.st-cloud-inhalt { margin-top: 8px; }
+.st-cloud-inhalt p, .st-cloud-angebot p { margin: 0; }
+.st-cloud-inhalt code { overflow-wrap: anywhere; }
+.st-cloud-angebot {
+  border: 1px solid var(--linie); border-radius: 8px; padding: 10px;
+}
+.st-cloud-angebot .knopf { white-space: normal; text-align: left; }
+.st-cloud-modell { display: grid; gap: 4px; padding-top: 8px; border-top: 1px solid var(--linie); }
+#st-cloud-leiste { margin-block: 10px; }
+#st-cloud-leiste .st-folgen { max-height: 260px; overflow: auto; }
 
 .st-zwei { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 

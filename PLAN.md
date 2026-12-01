@@ -5031,6 +5031,31 @@ Starttermin, keine Zahlen und keine Heilaussagen. Am Studio wurde dafür nichts 
   - **Abnahme:** Zentrale 223/223, Werkstatt 572/572 (inkl. 12 neuer Tests in `test_studio_durchsatz.py`), `test_gesicht_werkzeug.py` 11/11 im ComfyUI-venv sowie Headless-Edge-DOM-Prüfung bestanden. Live-GPU-Abnahme von „Gesicht verbessern“ bleibt offen, solange `FLYX 128K` die Suprim hält.
 - **Cloud-Spezifikation ([SPEC-studio-cloud.md](SPEC-studio-cloud.md)):** Nach Einarbeitung der C0-/Reel-Befunde (`preis_art: fest|bis_zu`, `buchung_ab: annahme|abschluss`, 25/40-min-Fristen, Seedance-`adaptive`) und Gegenlese-Runden 4–5 mit Astra `xhigh` (`01a2311c-6317-7ee3-b1f3-412e53f5c934`) **`VERDICT: APPROVED`**. Sascha hat Schätzgrenzen + Vorkasse-Guthaben sowie Scheibe S3a am 01.12.2026 freigegeben.
 
+## Studio-Cloud S3a gebaut (01.12.2026)
+
+- Nano Banana Pro und GPT Image 2.6 für neue Bilder mit Einzelangebot, ausdrücklicher Bestellung, SQLite-Kostenbuch
+  und eigener Auftragsleiste. Portbindung und Dateisperre schützen den Wiederanlauf. Das Dateijournal führt
+  Veröffentlichung, Verschieben und Papierkorb nach.
+- Technische Prüfung im Worktree mit künstlichem Schlüssel, lokalen Nachbauten und Windows-Junctions. Die 43
+  Cloud-Tests, der JavaScript-Syntaxcheck, die Werkstatt-Suite (615 Tests, davon 12 abhängigkeitsbedingt übersprungen)
+  und die Zentrale-Suite (223 Tests) waren erfolgreich. Die Abnahme am laufenden Studio und die Ergänzung des
+  gemeinsamen Skills folgen separat.
+- Review-Runde 2: Bestellstand ist eine reine Abfrage. Uneindeutige Anbieterantworten halten die Reservierung, und
+  manuelle Zuordnungen brauchen einen passenden Anbieterauftrag. Bestätigte Buchungen behalten den jüngsten Beleg.
+  Vorübergehende SQLite-Sperren lassen sich erneut prüfen. Windows-Dateihandles sichern den Datensatz beim
+  Verschieben und bei der Vorbereitung des Papierkorbs. Bei der Veröffentlichung werden Medium und Begleitdatei
+  gemeinsam geprüft. Tests mit lokalen Nachbauten: 65 Cloud-Tests, 637 Werkstatt-Tests (12 abhängigkeitsbedingt
+  übersprungen), 223 Zentrale-Tests und JavaScript-Syntaxcheck erfolgreich.
+- Schlusskorrektur: Eine unvollständige HTTP-429-Antwort hält die Reservierung. Ein Doppelklick auf die
+  Bestellprüfung kann keinen Kauf auslösen. SQLite-Sperren wiederholen die lokale Speicherung desselben
+  Anbieterbelegs und die frische Schemaanlage. Beim Verschieben bleibt das Zielverzeichnis über ein durchgehendes
+  Verzeichnis-Handle auch über Kollisions-Wiederholungen hinweg für Medium, Begleit-JSON und SQLite-Commit gebunden;
+  Tempdateien werden über ein exklusives Handle ohne Pfad-Unlink geschrieben und umbenannt. Der Papierkorb wurde mit
+  offenem Datei- und Ordnerhandle sowie temporärer DACL an Testdateien mit der echten Windows-Shell geprüft; bestätigte
+  Shell-Papierkorbfehler werden `SQLITE_BUSY`-fest als `-1` gespeichert und bleiben auch über einen Neustart hinweg
+  offen. Erfolgreich: 74 Cloud-Tests, 646 Werkstatt-Tests (12 abhängigkeitsbedingt übersprungen), 223 Zentrale-Tests,
+  JavaScript-Syntaxcheck, Headless-Edge-E2E und Adversarial Diff-Review durch Astra `xhigh` (`VERDICT: APPROVED`).
+
 ## Offen
 
 - **Flash-Next auf zwei RTX 3090: bessere Möglichkeiten? (Recherche 24.11.2026, nichts geändert):** Anlass: Video

@@ -376,6 +376,10 @@ class Anfrage(dienst.Anfrage):
             return self._senden(200, KENNUNG)
         if pfad == '/api/stand':
             return self._senden(200, self.werkstatt.stand())
+        if pfad == '/api/studio/cloud':
+            from urllib.parse import parse_qs, urlsplit
+            aid = parse_qs(urlsplit(self.path).query).get('id', [None])[0]
+            return self._senden(*self.werkstatt.studio.cloud_aktion(aid=aid))
         if pfad in ('/api/prompts', '/api/prompt', '/api/prompt-datei', '/api/prompt-optionen', '/api/prompt-kontexte'):
             from urllib.parse import parse_qs, urlparse
             try:
@@ -456,6 +460,18 @@ class Anfrage(dienst.Anfrage):
     def do_POST(self):
         if not self._post_ok():
             return self._senden(403, {'fehler': 'Nur aus der Werkstatt erlaubt.'})
+        if self.path == '/api/studio/cloud':
+            try:
+                laenge = int(self.headers.get('Content-Length', '0'))
+                if not 0 < laenge <= 64 * 1024 or self.headers.get('Transfer-Encoding') is not None:
+                    self.close_connection = True
+                    return self._senden(413, {'fehler': 'Ungültige Größe der Cloud-Anfrage.'})
+                daten = self._json_lesen(64 * 1024)
+                if not isinstance(daten, dict):
+                    raise ValueError
+            except (ValueError, RecursionError):
+                return self._senden(400, {'fehler': 'Ungültige Cloud-Anfrage.'})
+            return self._senden(*self.werkstatt.studio.cloud_aktion(daten))
         try:
             # Großzügig, weil eine Markierung zum Verbessern (Lauflängen über alle Pixel) mitkommen kann.
             daten = self._json_lesen(16 * 1024 * 1024)
@@ -522,11 +538,14 @@ class Anfrage(dienst.Anfrage):
 def main():
     with open(os.path.join(APP_ORDNER, 'config.json'), encoding='utf-8') as f:
         cfg = json.load(f)
-    werkstatt = Werkstatt(cfg)
-    Anfrage.werkstatt = werkstatt
     server = dienst.Server(('127.0.0.1', cfg['port']), Anfrage)
-    werkstatt.log(f"Werkstatt gestartet auf http://127.0.0.1:{cfg['port']}/")
-    server.serve_forever()
+    try:
+        werkstatt = Werkstatt(cfg)
+        Anfrage.werkstatt = werkstatt
+        werkstatt.log(f"Werkstatt gestartet auf http://127.0.0.1:{cfg['port']}/")
+        server.serve_forever()
+    finally:
+        server.server_close()
 
 
 if __name__ == '__main__':

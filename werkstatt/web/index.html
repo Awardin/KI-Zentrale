@@ -127,6 +127,9 @@
   <div class="st" id="bv-ansicht-studio">
     <aside class="st-form" aria-labelledby="st-form-titel">
       <h2 id="st-form-titel" class="abschnitt">Erstellen</h2>
+      <label class="st-feld" id="st-rechnen-mit-feld" hidden>Rechnen mit
+        <select id="st-rechnen-mit"><option value="">Lokal (Qwen-Image 2.1)</option></select>
+      </label>
       <div class="st-hinweis" id="st-comfy-hinweis" hidden></div>
       <label class="st-feld">Projekt
         <span class="st-zeile"><select id="st-projekt"></select>
@@ -196,6 +199,7 @@
         <label class="st-feld" id="st-neu-feld" hidden
           title="So lang wird das neue Stück. Mögliche Längen hängen vom Modus ab; das Videomodell rechnet dafür einen Clip mit festen Längen.">Neues Stück <select id="st-neu"></select></label>
         <label class="st-feld">Qualität <select id="st-qualitaet"></select></label>
+        <label class="st-feld" id="st-cloud-stufe-feld" hidden>Cloud-Stufe <select id="st-cloud-stufe"></select></label>
         <label class="st-feld" id="st-modell-stufe-feld" hidden
           title="Fein: wie die Comfy-Org-Vorlage (700.000 Dreiecke, 2K-Texturen mit Normalen und Verschattung). Leicht: kleiner und schneller, für Webseiten und Apps.">Detailstufe <select id="st-modell-stufe"></select></label>
       </div>
@@ -262,7 +266,17 @@
       </div>
       <p class="leise" id="st-variation-tipp">Gleiche Nummer und gleicher Text ergeben dasselbe Bild.</p>
       <button class="knopf knopf-haupt st-los" id="st-erstellen" type="button">Erstellen</button>
+      <div class="st-cloud-angebot" id="st-cloud-angebot" hidden>
+        <div id="st-cloud-angebot-text" role="status"></div>
+        <button class="knopf knopf-haupt" id="st-cloud-bestellen" type="button" hidden></button>
+      </div>
+      <button class="knopf knopf-klein" id="st-cloud-lokal" type="button" hidden>Zu lokal wechseln</button>
       <div class="rueckmeldung" id="st-rueck" aria-live="polite"></div>
+      <details class="st-looks" id="st-cloud" hidden>
+        <summary>Cloud (kie.ai)</summary>
+        <div class="st-cloud-inhalt" id="st-cloud-inhalt"></div>
+        <div class="rueckmeldung" id="st-cloud-rueck" role="status"></div>
+      </details>
     </aside>
 
     <section class="st-bib" aria-labelledby="st-bib-titel">
@@ -270,6 +284,7 @@
         <h2 id="st-bib-titel" class="abschnitt">Bibliothek</h2>
         <input type="search" id="st-suche" placeholder="In Prompts suchen …" aria-label="In Prompts suchen">
         <select id="st-filter-projekt" aria-label="Projekt"></select>
+        <select id="st-filter-modell" aria-label="Modell" hidden><option value="">Alle Modelle</option></select>
         <div class="umschalter" role="group" aria-label="Art">
           <button type="button" data-st-medium="alle" class="aktiv">Alle</button>
           <button type="button" data-st-medium="bild">Bilder</button>
@@ -286,6 +301,10 @@
         <button class="knopf knopf-klein" id="st-auswahl-ende" type="button">Fertig</button>
       </div>
       <ul class="st-folgen" id="st-folgen" aria-live="polite" hidden></ul>
+      <section id="st-cloud-leiste" aria-labelledby="st-cloud-leiste-titel" hidden>
+        <h3 id="st-cloud-leiste-titel" class="st-label">Cloud-Aufträge</h3>
+        <ul class="st-folgen" id="st-cloud-auftraege"></ul>
+      </section>
       <p class="leise st-zaehler" id="st-zaehler"></p>
       <ul class="st-raster" id="st-raster" aria-live="polite"></ul>
     </section>

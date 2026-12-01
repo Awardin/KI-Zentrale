@@ -47,6 +47,22 @@
   "zentrale_config": "C:\\Workstation\\Werkzeuge\\KI-Zentrale\\zentrale\\config.json",
   "studio": {
     "ordner": "C:\\Workstation\\Arbeitsmaterial\\Studio",
+    "cloud": {
+      "kie": {
+        "url": "https://api.kie.ai",
+        "upload_url": "https://kieai.redpandaai.co/api/file-stream-upload",
+        "ergebnis_hosts": ["tempfile.aiquickdraw.com"],
+        "schluessel_datei": "C:\\Workstation\\00_Secrets\\agenturos\\secrets\\kie.env",
+        "schluessel_name": "KIE_API_KEY",
+        "usd_je_credit": 0.005,
+        "abfrage_sekunden": {"bild": 5, "video": 10},
+        "frist_sekunden": {"bild": 1500, "video": 2400},
+        "ergebnis_max_mb": {"bild": 80, "video": 600},
+        "vorlage_max_mb": 30,
+        "gleichzeitig": 2,
+        "angebot_minuten": 10
+      }
+    },
     "ordner_2wild": "gencenter",
     "herkunft": "Arbeitsabläufe nach 2Wild-Image-Video-Gen-Studio (MIT-Lizenz, Tony DeAngelo) mit Saschas Anpassungen",
     "modell_name": "Qwen-Image 2.1",

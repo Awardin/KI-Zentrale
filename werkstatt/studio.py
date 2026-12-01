@@ -35,7 +35,7 @@ import zlib
 
 from gemeinsam import winapi
 
-from . import platz, quellen
+from . import cloud, platz, quellen
 
 _OHNE_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 FORMAT = 'werkstatt-studio/1'
@@ -2319,6 +2319,9 @@ class Studio:
                          meldung='Der Dienst wurde währenddessen neu gestartet. Hat ComfyUI fertig gerechnet, '
                                  'steht das Ergebnis trotzdem in der Bibliothek.')
         self._speichern()
+        kie = (self.s.get('cloud') or {}).get('kie')
+        self.cloud = (cloud.Cloud(kie, daten_ordner, self.wurzel, log, winapi.in_papierkorb,
+                                  reservierte_projekte=(self.s.get('ordner_2wild'),)) if kie else None)
         for inst in self.instanzen:
             threading.Thread(target=self._schleife, args=(inst,), daemon=True).start()
 
@@ -2593,7 +2596,10 @@ class Studio:
         s, v, vb = self.s, self.s['video'], self.s['verbessern']
         # `arten`: was dieser Stand des Dienstes kennt (der Skill erkennt daran eine Werkstatt mit altem Stand)
         m3 = s.get('modell3d') or {}
-        return {'arten': list(BILD_ARTEN + VIDEO_ARTEN + MODELL_ARTEN), 'qualitaet': s['qualitaet'], 'formate': s['formate'],
+        cloud_einstellungen = (self.cloud.einstellungen() if getattr(self, 'cloud', None) else
+                               dict(cloud_verfuegbar=False, cloud_zustand='nicht_eingerichtet', cloud_modelle=[]))
+        return {**cloud_einstellungen,
+                'arten': list(BILD_ARTEN + VIDEO_ARTEN + MODELL_ARTEN), 'qualitaet': s['qualitaet'], 'formate': s['formate'],
                 'max_vorlagen': s['max_vorlagen'],
                 # Stufe 3t: 3D-Modell mit Pixal3D (Drehblatt/Einzelansichten; aus einem Bild nur mit Einzelbild-Modell)
                 'modell3d_verfuegbar': self.modell3d_verfuegbar(),
@@ -2956,6 +2962,26 @@ class Studio:
     def _info(self, pfad, stat, jobs, *, nur_lesen=False):
         """Begleitdaten lesen oder erschließen, auf Wunsch ohne Begleitdatei zu schreiben."""
         begleit = pfad + '.json'
+        if cloud.ist_cloud_datei(pfad):
+            c = getattr(self, 'cloud', None)
+            if c:
+                try:
+                    c._datei_pfad(pfad)
+                except (OSError, cloud.CloudFehler):
+                    return None
+            info = c.info(pfad) if c else None
+            if info is not None:
+                if not os.path.splitext(pfad)[1].lower() in VIDEO_ENDUNGEN:
+                    info['breite'], info['hoehe'] = bild_masse(pfad)
+                return info
+            # Auch bei fehlendem Bestand keinen lokalen Datensatz für einen Cloud-Dateinamen erzeugen.
+            try:
+                meta = self._lesen(c._datei_pfad(begleit) if c else begleit)
+            except (OSError, cloud.CloudFehler, RecursionError):
+                return None
+            if isinstance(meta, dict) and meta.get('anbieter') == 'kie.ai':
+                return meta
+            return None
         try:
             bst = os.stat(begleit)
         except OSError:
@@ -3026,6 +3052,11 @@ class Studio:
         """Absoluter Pfad einer Mediendatei der Bibliothek (für die Anzeige) oder einer 3D-Datei daneben, sonst None."""
         pfad = absolut(rel, self.wurzel)
         name = os.path.basename(pfad) if pfad else ''
+        if cloud.ist_cloud_datei(name) and getattr(self, 'cloud', None):
+            try:
+                self.cloud._datei_pfad(pfad)
+            except (OSError, cloud.CloudFehler):
+                return None
         return pfad if pfad and (ist_medium(name) or ist_3d(name)) and os.path.isfile(pfad) \
             and not self._gesicht_intern(pfad) else None
 
@@ -4159,6 +4190,11 @@ class Studio:
             return {p for a in self.auftraege if a['zustand'] in OFFEN for v in a.get('vorlagen', [])
                     if v['art'] == 'bibliothek' for p in [v['pfad']]}
 
+    def cloud_aktion(self, daten=None, aid=None):
+        if not getattr(self, 'cloud', None):
+            return 404, {'fehler': 'Cloud steht in dieser Werkstatt nicht zur Verfügung.'}
+        return self.cloud.api(daten, aid)
+
     def verschieben(self, pfade, projekt):
         projekt = str(projekt or '')
         ziel = os.path.join(self.wurzel, projekt) if projekt else self.wurzel
@@ -4174,6 +4210,14 @@ class Studio:
                     continue
                 if rel in gesperrt:
                     fehler.append(f'{os.path.basename(quelle)}: wird gerade als Vorlage verwendet.')
+                    continue
+                if cloud.ist_cloud_datei(quelle):
+                    try:
+                        if not getattr(self, 'cloud', None):
+                            raise cloud.CloudFehler('datenbank_fehler')
+                        verschoben.append(self.cloud.datei_aktion(quelle, projekt))
+                    except (OSError, cloud.CloudFehler):
+                        fehler.append('Eine Cloud-Datei konnte nicht vollständig verschoben werden.')
                     continue
                 if os.path.normcase(os.path.dirname(quelle)) == os.path.normcase(ziel):
                     continue
@@ -4206,6 +4250,7 @@ class Studio:
     def papierkorb(self, pfade, grund=None):
         gesperrt = self._in_arbeit()
         ziele, fehler = [], []
+        cloud_entfernt = 0
         ausschuss = {}
         zeit = (time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
                 if isinstance(grund, str) and grund in AUSSCHUSS_GRUENDE else None)
@@ -4216,7 +4261,6 @@ class Studio:
             elif rel in gesperrt:
                 fehler.append(f'{os.path.basename(pfad)}: wird gerade als Vorlage verwendet.')
             else:
-                ziele += [pfad] + self._begleiter(pfad)
                 if zeit and ist_medium(os.path.basename(pfad)):
                     try:
                         info = self._info(pfad, os.stat(pfad), {}, nur_lesen=True) or {}
@@ -4227,6 +4271,17 @@ class Studio:
                         'art': info.get('art'), 'modell': info.get('modell'),
                         'anbieter': info.get('anbieter') or 'lokal', 'turbo': bool(info.get('turbo')),
                     }
+                if cloud.ist_cloud_datei(pfad):
+                    try:
+                        if not getattr(self, 'cloud', None):
+                            raise cloud.CloudFehler('datenbank_fehler')
+                        self.cloud.datei_aktion(pfad)
+                        cloud_entfernt += 1
+                    except (OSError, cloud.CloudFehler):
+                        fehler.append('Eine Cloud-Datei konnte nicht vollständig in den Papierkorb gelegt werden.')
+                        ausschuss.pop(os.path.normcase(pfad), None)
+                else:
+                    ziele += [pfad] + self._begleiter(pfad)
         if ziele and not winapi.in_papierkorb(ziele):
             return 500, {'fehler': 'Windows konnte die Dateien nicht in den Papierkorb legen.'}
         with self._lock:
@@ -4239,7 +4294,7 @@ class Studio:
                             f.write(json.dumps(eintrag, ensure_ascii=False) + '\n')
                 except OSError:
                     fehler.append('Der Ausschussgrund konnte nicht vollständig gespeichert werden.')
-        return 200, {'anzahl': len([z for z in ziele if ist_medium(os.path.basename(z))]), 'fehler': fehler}
+        return 200, {'anzahl': cloud_entfernt + sum(ist_medium(os.path.basename(z)) for z in ziele), 'fehler': fehler}
 
     def zeigen(self, rel=None, projekt=None):
         """Explorer öffnen: eine Datei markiert oder einen Projektordner."""

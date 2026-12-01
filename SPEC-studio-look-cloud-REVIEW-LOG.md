@@ -374,3 +374,26 @@ Alle fünf Ein-Zeilen-Fixes wörtlich in `SPEC-studio-cloud.md` übernommen (C4 
 > C6 prüft beim Papierkorb die Quelldateien und überlässt das Ziel Windows. Bei einer JSON-Namenskollision führt der Wiederanlauf das per SHA-256 bestätigte Medium und seine Begleitdatei unter einem gemeinsamen neuen Namen zusammen.
 >
 > `VERDICT: APPROVED`
+
+
+---
+
+## Implementierung & Adversarial Diff-Review Cloud-Scheibe S3a (01.12.2026)
+
+- **Builder:** Codex Sol (`gpt-6.2-sol`, `xhigh`, `workspace-write`, Thread `01a23150-781f-7ab3-bc90-f3eb80f4b5e0`) in `C:\Worktrees\ki-zentrale-cloud-s3a` + letzte Feinschliffe direkt durch Head-KI (Gemini).
+- **Diff-Reviewer:** Codex Astra (`gpt-6.2-astra`, `xhigh`, `read-only`, Thread `01a2316f-6d20-7213-9364-104a28aa3823`, Runden 1–5).
+
+### Geschlossene Befunde aus dem Diff-Review (Runden 1–5)
+1. **Anbieter-Fehlerform (`Kie.bestellen`):** Nur explizites HTTP `status == code` in `{401, 402, 422, 429}` mit vorhandenem, leerem `'data'`-Feld (`None` oder `{}`) und nicht-leerem `msg` gilt als vorab abgelehnt/wiederholbar; mehrdeutige Antworten (z. B. HTTP `200` ohne `taskId` oder HTTP `429` ohne `'data'`) wechseln nach `unklar` und halten die Reservierung ohne Zweitversand.
+2. **Rein lesende Bestellprüfung (`angebot_stand` + Doppelklick-Sperre):** „Bestellung erneut prüfen“ ruft ausschließlich die lesende Aktion `angebot_stand` auf (legt nie Aufträge an); antwortet sie mit `bestellt: false`, verwirft die Oberfläche das Angebot sofort und blendet `#st-cloud-bestellen` aus, sodass auch ein Doppelklick keinen Kauf auslösen kann.
+3. **`zuordnen`-Vorprüfung:** Manuell eingetragene `task_id` wird außerhalb der Schreibsperre per `recordInfo` auf Existenz, gültigen Status und passendes `anbieter_modell` geprüft, bevor `unklar` verlassen oder die `task_id` gespeichert wird.
+4. **Buchungsgenauigkeit & `SQLITE_BUSY`-Festigkeit:** Bestätigte Aufträge behalten bei späterem `null` den jüngsten bekannten Anbieterbeleg (z. B. `12 -> 7 -> null` bleibt `7`), während `unklar`/unbestätigte Aufträge die monotone Untergrenze halten. Empfangene `createTask`-/`recordInfo`-Kostenbelege, Ersteinrichtung (`einrichten`) und Dateijournal-Schritte wiederholen bei vorübergehendem `SQLITE_BUSY` lokal ihren Commit ohne Verlust oder `_defekt = True`.
+5. **Windows-Kernel-Handles & TOCTOU-Schutz (`_CloudDatei`, `_CloudOrdner`, `NtSetInformationFile`, DACL):**
+   - Exklusives `CREATE_NEW`-Handle (`dwShareMode = 0`) in `_neu_schreiben` zum Schreiben, Leeren, Umbenennen und Fehleraufräumen ohne pfadbasiertes `os.unlink`.
+   - Durchgehendes Zielordner-Handle (`RootDirectory` ohne `FILE_SHARE_DELETE`) über Medium, Begleit-JSON, etwaige Kollisions-Neuplanung und abschließenden SQLite-Commit hinweg.
+   - Geschütztes Papierkorb-Staging mit offenem Ordnerhandle, temporärer `DENY (FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY)`-DACL und offenem Datei-Handle (`FILE_SHARE_READ | FILE_SHARE_DELETE`, ohne `FILE_SHARE_WRITE`) während `winapi.in_papierkorb`, plus dauerhafter `-1`-Fehlerkennung im SQLite-Journal bei bestätigtem Shell-Fehler.
+6. **Tiefe Fremd-JSONs:** `RecursionError` in `_json_eigen` und `_wiederanlauf` abgefangen.
+
+### Schlussurteil Runde 5 (`01a2316f-6d20-7213-9364-104a28aa3823`)
+> Gemini, die drei P1-Befunde aus Runde 4 sind im aktuellen Worktree geschlossen. [...]
+> `VERDICT: APPROVED`

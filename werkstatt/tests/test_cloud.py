@@ -1,0 +1,2054 @@
+"""S3a mit SQLite, künstlichem Schlüssel und nachgebauten Anbieterantworten."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import ctypes
+from ctypes import wintypes as wt
+from datetime import datetime
+from http.client import HTTPConnection, RemoteDisconnected
+from http.server import BaseHTTPRequestHandler
+from io import BytesIO
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import sqlite3
+import struct
+import subprocess
+import tempfile
+import threading
+import unittest
+from unittest import mock
+import urllib.error
+import urllib.request
+import zlib
+
+from gemeinsam import dienst, winapi
+from werkstatt import cloud, server, studio
+
+
+PROFIL = Path(cloud.__file__).with_name('studio_cloud_modelle.json')
+CFG = json.loads(PROFIL.with_name('config.json').read_text(encoding='utf-8'))['studio']['cloud']['kie']
+FEST = 'nano-banana-pro'
+VARIABEL = 'gpt-image-2-6'
+TESTWERT = 'nur-kuenstlicher-studio-testwert'
+URL = 'https://test-bilder.example/datei'
+
+
+def png(*, breite=1, hoehe=1, tiefe=8, farbtyp=2, interlace=0, strom=b'\0\x01\x02\x03',
+        gepackt=None, vorher=(), nachher=()):
+    return cloud.PNG + b''.join(cloud._png_block(art, inhalt) for art, inhalt in [
+        (b'IHDR', struct.pack('>IIBBBBB', breite, hoehe, tiefe, farbtyp, 0, 0, interlace)),
+        *vorher, (b'IDAT', zlib.compress(strom) if gepackt is None else gepackt), *nachher, (b'IEND', b''),
+    ])
+
+
+def bloecke(daten):
+    p = len(cloud.PNG)
+    while p < len(daten):
+        laenge, art = struct.unpack_from('>I4s', daten, p)
+        yield art, daten[p + 8:p + 8 + laenge]
+        p += 12 + laenge
+
+
+class NetzNachbau:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.bestellungen = []
+        self.abfragen = []
+        self.downloads = []
+        self.uploads = []
+        self.antworten = {}
+        self.annahme = None
+        self.download_fehler = set()
+        self.guthaben_abfragen = 0
+
+    def schluessel(self):
+        return cloud.schluessel_lesen(self.cfg['schluessel_datei'])
+
+    def guthaben(self):
+        self.guthaben_abfragen += 1
+        return 234.5
+
+    def bestellen(self, modell, eingabe, key):
+        if key != TESTWERT:
+            raise AssertionError('Künstlicher Schlüssel erwartet')
+        task = f'aufgabe-{len(self.bestellungen) + 1}'
+        self.bestellungen.append((task, modell, eingabe))
+        if self.annahme:
+            return self.annahme(task)
+        return task, None
+
+    def stand(self, task):
+        self.abfragen.append(task)
+        return self.antworten.get(task, ('processing', None, None, None))
+
+    def laden(self, url, datei, video):
+        self.downloads.append(url)
+        if url in self.download_fehler:
+            raise OSError('abgelaufen')
+        daten = png()
+        datei.write(daten)
+        return '.png', hashlib.sha256(daten).hexdigest()
+
+    def hochladen(self, daten, pos):
+        self.uploads.append(daten)
+        return f'https://upload.example/{pos}'
+
+
+class StromAus(BaseException):
+    pass
+
+
+class CloudBestand(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.wurzel = self.root / 'Studio'
+        self.wurzel.mkdir()
+        try:
+            with cloud._CloudOrdner(str(self.wurzel), dacl=True):
+                pass
+        except PermissionError:
+            # Der eingeschränkte Testprozess muss die Staging-DACL seiner synthetischen Testdateien ändern können.
+            makedirs = os.makedirs
+
+            def test_makedirs(pfad, mode=0o777, exist_ok=False):
+                ordner = Path(pfad)
+                if ordner.is_relative_to(self.wurzel) and ordner.name.startswith('.studio-cloud-weg-'):
+                    if not (exist_ok and ordner.is_dir()):
+                        self.staging_testordner(ordner)
+                else:
+                    makedirs(pfad, mode=mode, exist_ok=exist_ok)
+
+            self.enterContext(mock.patch.object(os, 'makedirs', side_effect=test_makedirs))
+        self.daten = self.root / 'Daten'
+        self.env = self.root / 'kuenstlich.env'
+        self.env.write_text(f"# Kommentar\n\nexport KIE_API_KEY='{TESTWERT}'\n", encoding='utf-8')
+        self.cfg = dict(CFG, schluessel_datei=str(self.env), url='https://test-api.example',
+                        upload_url='https://test-upload.example/upload', ergebnis_hosts=['test-bilder.example'])
+        self.netz = NetzNachbau(self.cfg)
+        self.log = []
+        self.papier = []
+        self.zeit = datetime(2026, 11, 30, 23, 55).timestamp()
+        self.profile = PROFIL
+        self.c = self.cloud_neu()
+        self.addCleanup(self.sperre_schliessen)
+
+    @staticmethod
+    def staging_testordner(pfad):
+        class SecurityAttributes(ctypes.Structure):
+            _fields_ = [('groesse', wt.DWORD), ('descriptor', wt.LPVOID), ('vererben', wt.BOOL)]
+
+        convert = cloud._ADVAPI.ConvertStringSecurityDescriptorToSecurityDescriptorW
+        convert.argtypes = [wt.LPCWSTR, wt.DWORD, ctypes.POINTER(wt.LPVOID), ctypes.POINTER(wt.DWORD)]
+        convert.restype = wt.BOOL
+        create = cloud._KERNEL.CreateDirectoryW
+        create.argtypes = [wt.LPCWSTR, ctypes.POINTER(SecurityAttributes)]
+        create.restype = wt.BOOL
+        descriptor = wt.LPVOID()
+        if not convert('D:P(A;OICI;FA;;;WD)', 1, ctypes.byref(descriptor), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            attr = SecurityAttributes(ctypes.sizeof(SecurityAttributes), descriptor, False)
+            if not create(str(pfad), ctypes.byref(attr)):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            cloud._KERNEL.LocalFree(descriptor)
+
+    def papierkorb(self, pfade):
+        self.papier.extend(pfade)
+        for pfad in pfade:
+            Path(pfad).unlink()
+        return True
+
+    def cloud_neu(self, **kw):
+        return cloud.Cloud(self.cfg, self.daten, self.wurzel, self.log.append, self.papierkorb,
+                           profile=self.profile, netz=self.netz, uhr=lambda: self.zeit, arbeiter=False, **kw)
+
+    def sperre_schliessen(self):
+        if self.c._dateisperre:
+            self.c._dateisperre.close()
+
+    def neu_starten(self):
+        self.sperre_schliessen()
+        self.c = self.cloud_neu()
+
+    def einrichten(self):
+        self.ok('einrichten')
+        self.ok('einstellungen', aktiv=True)
+
+    def ok(self, aktion, **kw):
+        code, antwort = self.c.api(dict(aktion=aktion, **kw))
+        self.assertEqual(code, 200, antwort)
+        return antwort
+
+    def nein(self, erwartet, aktion, **kw):
+        code, antwort = self.c.api(dict(aktion=aktion, **kw))
+        self.assertNotEqual(code, 200, antwort)
+        self.assertEqual(antwort['code'], erwartet)
+
+    def angebot(self, modell=FEST, **kw):
+        return self.ok('angebot', **dict(dict(modell_id=modell, art='bild', prompt='Ein Blatt im Licht',
+                                             format='quadrat', projekt=''), **kw))
+
+    def order(self, modell=FEST, **kw):
+        return self.ok('bestellen', angebot_id=self.angebot(modell, **kw)['id'])['auftraege'][0]
+
+    def laden(self, aid, *, credits=18, url=URL):
+        task = self.zeile(aid)['task_id']
+        self.netz.antworten[task] = ('success', None if credits is None else cloud._credits(credits), None, url)
+        self.zeit += 10
+        self.assertTrue(self.c._schritt())
+
+    def zeile(self, aid):
+        with self.c._db() as db:
+            return self.c._auftrag(db, aid)
+
+    def journal(self, aid):
+        with self.c._db() as db:
+            return self.c._dateieintrag(db, aid)
+
+    def buchung(self, aid):
+        a = self.zeile(aid)
+        return a['buchung'], cloud._anzeige(a['betrag']), cloud._anzeige(a['belegte_credits'])
+
+    def erweitertes_profil(self, **kw):
+        profile = json.loads(PROFIL.read_text(encoding='utf-8'))
+        profile[0].update(kw)
+        self.profile = self.root / 'profile.json'
+        self.profile.write_text(json.dumps(profile), encoding='utf-8')
+        self.neu_starten()
+
+    def test_ersteinrichtung_aus_und_settings_ohne_netz(self):
+        self.assertEqual(self.c.einstellungen()['cloud_zustand'], 'nicht_eingerichtet')
+        self.assertFalse(self.c.sqlite.exists())
+        self.assertFalse(self.c.merkdatei.exists())
+        self.ok('einrichten')
+        s = self.c.stand()
+        self.assertEqual((s['zustand'], s['grenze_auftrag'], s['grenze_monat']), ('aus', 100, 2000))
+        self.assertTrue(self.c.merkdatei.exists())
+        self.assertEqual(self.netz.guthaben_abfragen, 0)
+        self.ok('einstellungen', aktiv=True)
+        self.assertEqual(self.c.einstellungen()['cloud_zustand'], 'bereit')
+        self.env.unlink()
+        self.assertEqual(self.c.einstellungen()['cloud_zustand'], 'schluessel_fehlt')
+
+    def test_markierte_datenbank_fehlt_oder_ist_defekt(self):
+        for defekt in ('fehlt', 'unlesbar', 'schema'):
+            with self.subTest(defekt=defekt):
+                self.daten = self.root / defekt
+                self.neu_starten()
+                self.einrichten()
+                angebot = self.angebot()
+                self.sperre_schliessen()
+                self.c.sqlite.unlink()
+                if defekt == 'unlesbar':
+                    self.c.sqlite.write_bytes(b'Kein SQLite')
+                if defekt == 'schema':
+                    with closing(sqlite3.connect(self.c.sqlite)) as db:
+                        db.execute('CREATE TABLE auftraege(id)')
+                vorher = self.c.sqlite.read_bytes() if self.c.sqlite.exists() else None
+                self.c = self.cloud_neu()
+                self.assertEqual(self.c.einstellungen()['cloud_zustand'], 'datenbank_fehler')
+                self.nein('datenbank_fehler', 'bestellen', angebot_id=angebot['id'])
+                self.nein('datenbank_fehler', 'einrichten')
+                self.assertEqual(self.c.sqlite.read_bytes() if self.c.sqlite.exists() else None, vorher)
+
+    def test_dateisperre_verhindert_zweiten_wiederanlauf(self):
+        self.einrichten()
+        aid = self.order()
+        self.assertTrue(self.c._versandbeginn(aid, 'wartet'))
+        zweiter = self.cloud_neu()
+        self.assertEqual(zweiter.einstellungen()['cloud_zustand'], 'datenbank_fehler')
+        self.assertIsNone(zweiter._dateisperre)
+        self.assertEqual(self.zeile(aid)['zustand'], 'senden')
+        self.neu_starten()
+        self.assertEqual(self.zeile(aid)['zustand'], 'unklar')
+
+    def test_angebot_speichert_eingaben_und_arbeiter_nutzt_snapshot(self):
+        self.einrichten()
+        a = self.angebot(zusatz='Look: soft light.')
+        self.assertEqual((a['preis_art'], a['schaetzung_betrag'], a['reservier_betrag']), ('fest', 18, 18))
+        aid = self.ok('bestellen', angebot_id=a['id'])['auftraege'][0]
+        d = json.loads(self.zeile(aid)['daten'])
+        self.assertEqual(d['anbieter_text'], 'Ein Blatt im Licht\n\nLook: soft light.')
+        self.assertEqual((d['prompt'], d['zusatz'], d['revision'], d['buchung_ab'], d['frist_sekunden']),
+                         ('Ein Blatt im Licht', 'Look: soft light.', 1, 'abschluss', 1500))
+        self.neu_starten()
+        self.c.modelle[FEST]['stufen']['2k']['felder']['resolution'] = 'geändert'
+        self.assertTrue(self.c._schritt())
+        self.assertEqual(self.netz.bestellungen[0][2], {
+            'output_format': 'png', 'resolution': '2K', 'prompt': d['anbieter_text'], 'aspect_ratio': '1:1',
+        })
+
+    def test_angebot_ablauf_profilrevision_und_idempotenz_zwei_fenster(self):
+        self.einrichten()
+        a = self.angebot()
+        b = self.angebot()
+        barriere = threading.Barrier(2)
+
+        def einloesen():
+            barriere.wait()
+            return self.c.bestellen(a['id'])
+
+        with ThreadPoolExecutor(2) as pool:
+            eins, zwei = [pool.submit(einloesen) for _ in range(2)]
+            self.assertEqual(eins.result(), zwei.result())
+            ids = eins.result()['auftraege']
+        self.c.modelle[FEST]['revision'] += 1
+        self.nein('profil', 'bestellen', angebot_id=b['id'])
+        self.zeit += 601
+        self.nein('ablauf', 'bestellen', angebot_id=b['id'])
+        self.ok('einstellungen', aktiv=False)
+        self.assertEqual(self.ok('bestellen', angebot_id=a['id'])['auftraege'], ids)
+        with self.c._db() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM buchungen').fetchone()[0], 1)
+
+    def test_angebot_stand_bleibt_lesend_und_meldet_ablauf_entwertung_oder_bestellung(self):
+        self.einrichten()
+        a, b = [self.angebot()['id'] for _ in range(2)]
+        leer = {'bestellt': False, 'auftraege': [], 'gueltig': False}
+        self.assertEqual(self.ok('angebot_stand', angebot_id='unbekannt'), leer)
+        with mock.patch.object(self.c, '_db', wraps=self.c._db) as db:
+            self.assertEqual(self.ok('angebot_stand', angebot_id=a), dict(leer, gueltig=True))
+            db.assert_called_once_with()
+        with self.c._db() as db:
+            for tabelle in ('auftraege', 'buchungen'):
+                self.assertEqual(db.execute(f'SELECT COUNT(*) FROM {tabelle}').fetchone()[0], 0)
+        self.assertEqual(self.netz.bestellungen, [])
+        ids = self.ok('bestellen', angebot_id=a)['auftraege']
+        with self.c._db(True) as db:
+            self.c._sperre_modell(db, FEST)
+        self.assertEqual(self.ok('angebot_stand', angebot_id=b), leer)
+        self.ok('entsperren', modell_id=FEST)
+        c = self.angebot()['id']
+        self.zeit += 601
+        self.assertEqual(self.ok('angebot_stand', angebot_id=c), leer)
+        self.assertEqual(self.ok('angebot_stand', angebot_id=a), {'bestellt': True, 'auftraege': ids, 'gueltig': False})
+
+    def test_db_rollback_reicht_aufruferfehler_unveraendert_durch(self):
+        self.einrichten()
+        for fehler in (PermissionError('Mediendatei'), sqlite3.OperationalError('database is locked'), StromAus()):
+            with self.subTest(fehler=type(fehler)), self.assertRaises(type(fehler)) as ausgeworfen:
+                with self.c._db(True) as db:
+                    db.execute('UPDATE einstellungen SET aktiv=0')
+                    raise fehler
+            self.assertIs(ausgeworfen.exception, fehler)
+            self.assertFalse(self.c._defekt)
+            self.assertTrue(self.c.stand()['aktiv'])
+
+    def test_db_busy_beim_begin_oder_commit_bleibt_voruebergehend(self):
+        self.einrichten()
+        connect = sqlite3.connect
+        for phase in ('begin', 'commit'):
+            with self.subTest(phase=phase):
+                class BelegteVerbindung(sqlite3.Connection):
+                    def execute(self, sql, *args):
+                        if phase == 'begin' and sql.startswith('BEGIN'):
+                            raise sqlite3.OperationalError('database is locked')
+                        return super().execute(sql, *args)
+
+                    def commit(self):
+                        raise sqlite3.OperationalError('database is busy')
+
+                with mock.patch.object(sqlite3, 'connect', side_effect=lambda *a, **kw: connect(
+                        *a, **kw, factory=BelegteVerbindung)) as verbinde:
+                    with self.assertRaises(cloud.CloudFehler) as fehler:
+                        with self.c._db(True) as db:
+                            db.execute('UPDATE einstellungen SET aktiv=0')
+                    self.assertEqual(fehler.exception.code, 'ausgelastet')
+                    self.assertEqual(verbinde.call_args.kwargs['timeout'], 15.0)
+                self.assertFalse(self.c._defekt)
+                self.assertTrue(self.c.stand()['aktiv'])
+
+    def test_db_busy_nach_create_task_speichert_antwort_ohne_neuen_versand(self):
+        self.einrichten()
+        aid = self.order()
+        speichern = self.c._sendeantwort
+
+        def einmal_belegt(*args):
+            if aufrufe.call_count == 1:
+                raise cloud.CloudFehler('ausgelastet')
+            return speichern(*args)
+
+        with mock.patch.object(self.c, '_sendeantwort', side_effect=einmal_belegt) as aufrufe, \
+                mock.patch.object(cloud.time, 'sleep') as warten:
+            self.assertTrue(self.c._schritt())
+        self.assertEqual(aufrufe.call_count, 2)
+        warten.assert_called_once_with(1)
+        self.assertEqual(len(self.netz.bestellungen), 1)
+        self.assertEqual(self.zeile(aid)['task_id'], 'aufgabe-1')
+
+    def test_db_busy_speichert_kostenbeleg_vor_erneutem_recordinfo(self):
+        for nachladen in (False, True):
+            with self.subTest(nachladen=nachladen):
+                self.einrichten()
+                aid = self.order(VARIABEL)
+                self.assertTrue(self.c._schritt())
+                task = self.zeile(aid)['task_id']
+                modell = self.c.modelle[VARIABEL]['arten']['bild']
+                if nachladen:
+                    self.netz.download_fehler.add(URL)
+                    self.laden(aid, credits=18)
+                    self.assertEqual(self.zeile(aid)['zustand'], 'abholen')
+                    self.ok('datei_laden', id=aid)
+                else:
+                    self.zeit += 5
+                buchung = self.c._buchung
+
+                def einmal_belegt(*args):
+                    buchung(*args)
+                    if buchen.call_count == 1:
+                        raise sqlite3.OperationalError('database is locked')
+
+                def recordinfo(kennung):
+                    self.assertEqual(kennung, task)
+                    if stand.call_count == 1:
+                        return 'success', cloud._credits(24), modell, URL if nachladen else None
+                    self.assertEqual(self.buchung(aid), ('berechnet', 24, 24))
+                    self.assertTrue(self.c.stand()['modelle'][1]['gesperrt'])
+                    return 'success', None, modell, URL + '-neu'
+
+                with mock.patch.object(self.netz, 'stand', side_effect=recordinfo) as stand, \
+                        mock.patch.object(self.c, '_buchung', side_effect=einmal_belegt) as buchen, \
+                        mock.patch.object(cloud.time, 'sleep') as warten:
+                    self.assertTrue(self.c._schritt())
+                    if nachladen:
+                        stand.assert_called_once_with(task)
+                        self.assertEqual(self.zeile(aid)['zustand'], 'abholen')
+                        self.ok('datei_laden', id=aid)
+                        self.assertTrue(self.c._schritt())
+                    self.assertEqual(stand.call_args_list, [mock.call(task), mock.call(task)])
+                warten.assert_called_once_with(1)
+                self.assertEqual(self.zeile(aid)['zustand'], 'fertig')
+                self.assertEqual(self.buchung(aid), ('berechnet', 24, 24))
+                self.assertFalse(self.c._defekt)
+                self.assertTrue(self.c.stand()['modelle'][1]['gesperrt'])
+                self.ok('entsperren', modell_id=VARIABEL)
+
+    def test_db_busy_beim_schema_commit_wiederholt_die_frische_einrichtung(self):
+        connect = sqlite3.connect
+        commits = []
+
+        class EinmalBelegt(sqlite3.Connection):
+            def commit(db):
+                commits.append(self.c._dateisperre)
+                self.assertIsNotNone(self.c._dateisperre)
+                self.assertTrue(self.c.merkdatei.exists())
+                if len(commits) == 1:
+                    raise sqlite3.OperationalError('database is locked')
+                super().commit()
+
+        with mock.patch.object(sqlite3, 'connect', side_effect=lambda *a, **kw: connect(
+                *a, **kw, factory=EinmalBelegt)), mock.patch.object(cloud.time, 'sleep') as warten:
+            self.ok('einrichten')
+        warten.assert_called_once_with(1)
+        self.assertEqual(commits, [self.c._dateisperre] * 2)
+        self.assertFalse(self.c._defekt)
+        self.assertEqual(self.c.stand()['zustand'], 'aus')
+        with self.c._db() as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 1)
+
+    def test_einrichtung_bereinigt_nur_selbst_angelegte_dateien_bei_ausnahme(self):
+        with mock.patch.object(self.c, '_schema_anlegen', side_effect=RuntimeError('Test')):
+            with self.assertRaises(RuntimeError):
+                self.c.einrichten()
+        self.assertFalse(self.c.merkdatei.exists())
+        self.assertFalse(self.c.sqlite.exists())
+        self.ok('einrichten')
+        self.assertEqual(self.c.stand()['zustand'], 'aus')
+
+    def test_db_busy_beim_wiederanlauf_wird_vor_neuem_versand_nachgeholt(self):
+        self.einrichten()
+        aid = self.order()
+        self.assertTrue(self.c._versandbeginn(aid, 'wartet'))
+        with mock.patch.object(cloud.Cloud, '_wiederanlauf', side_effect=cloud.CloudFehler('ausgelastet')):
+            self.neu_starten()
+        self.assertFalse(self.c._defekt)
+        self.assertEqual(self.zeile(aid)['zustand'], 'senden')
+        self.assertFalse(self.c._schritt())
+        self.assertEqual(self.zeile(aid)['zustand'], 'unklar')
+        self.assertEqual(self.netz.bestellungen, [])
+
+    def test_s3a_ein_bild_und_erweiterter_schaetzbetrag(self):
+        self.einrichten()
+        self.nein('eingabe', 'angebot', modell_id=FEST, art='bild', prompt='Blatt', format='quadrat', anzahl=2)
+        self.erweitertes_profil(anzahl_max=2)
+        a = self.angebot(anzahl=2)
+        self.assertEqual((a['schaetzung_betrag'], a['reservier_betrag']), (36, 36))
+        ids = self.ok('bestellen', angebot_id=a['id'])['auftraege']
+        self.assertEqual(len(set(ids)), 2)
+        self.assertEqual(self.c.stand()['reserviert'], 36)
+
+    def test_monatsgrenze_race_zwei_angebote_zu_36(self):
+        self.erweitertes_profil(anzahl_max=2)
+        self.einrichten()
+        self.ok('einstellungen', grenze_monat=40)
+        angebote = [self.angebot(anzahl=2)['id'] for _ in range(2)]
+        barriere = threading.Barrier(2)
+
+        def bestellen(aid):
+            barriere.wait()
+            return self.c.api(dict(aktion='bestellen', angebot_id=aid))
+
+        with ThreadPoolExecutor(2) as pool:
+            antworten = list(pool.map(bestellen, angebote))
+        self.assertEqual(sorted(code for code, _ in antworten), [200, 409])
+        self.assertEqual(self.c.stand()['reserviert'], 36)
+
+    def test_grenze_aendern_und_bestellen_sind_serialisiert(self):
+        self.einrichten()
+        a = self.angebot(VARIABEL)
+        barriere = threading.Barrier(2)
+
+        def kosten():
+            barriere.wait()
+            return self.c.api(dict(aktion='bestellen', angebot_id=a['id']))
+
+        def grenze():
+            barriere.wait()
+            return self.c.api(dict(aktion='einstellungen', grenze_monat=19, grenze_auftrag=19))
+
+        with ThreadPoolExecutor(2) as pool:
+            kauf, grenze = pool.submit(kosten), pool.submit(grenze)
+            code, antwort = kauf.result()
+            self.assertEqual(grenze.result()[0], 200)
+        s = self.c.stand()
+        self.assertEqual((s['grenze_monat'], s['grenze_auftrag']), (19, 19))
+        if code == 200:
+            self.assertEqual(s['reserviert'], 20)
+        else:
+            self.assertEqual((antwort['code'], s['reserviert']), ('grenze_auftrag', 0))
+
+    def test_monatsuebertrag_beim_versand_und_abrechnung_im_versandmonat(self):
+        self.einrichten()
+        aid = self.order(VARIABEL)
+        self.assertEqual(self.zeile(aid)['monat'], '2026-11')
+        self.zeit = datetime(2026, 12, 31, 23, 59, 57).timestamp()
+        self.assertTrue(self.c._schritt())
+        self.assertEqual(self.zeile(aid)['monat'], '2026-12')
+        self.laden(aid, credits=7.74)
+        self.assertEqual(self.zeile(aid)['monat'], '2026-12')
+        self.assertEqual(self.buchung(aid), ('berechnet', 7.74, 7.74))
+        self.assertEqual(self.c.stand()['verbrauch'], 0)
+
+    def test_monatsuebertrag_ohne_deckung_und_fortsetzen(self):
+        self.einrichten()
+        alt = self.order(VARIABEL)
+        self.zeit += 601
+        self.ok('einstellungen', grenze_monat=20)
+        neu = self.order(VARIABEL)
+        self.assertTrue(self.c._schritt())
+        self.assertEqual(self.zeile(alt)['zustand'], 'angehalten')
+        self.assertEqual(self.zeile(alt)['monat'], '2026-11')
+        self.assertEqual(self.zeile(neu)['monat'], '2026-12')
+        self.assertFalse(self.netz.bestellungen)
+        self.nein('grenze_monat', 'fortsetzen', id=alt)
+        self.ok('einstellungen', grenze_monat=40)
+        self.ok('fortsetzen', id=alt)
+        self.assertTrue(self.c._schritt())
+        self.assertTrue(self.c._schritt())
+        self.assertEqual(len(self.netz.bestellungen), 2)
+        self.assertEqual(self.zeile(alt)['monat'], '2026-12')
+
+    def test_preiserhoehung_beim_versand_und_atomare_abloesung(self):
+        self.einrichten()
+        alt = self.order()
+        self.neu_starten()
+        stufe = self.c.modelle[FEST]['stufen']['2k']
+        self.c.modelle[FEST]['revision'] += 1
+        for feld in ('schaetzung_betrag', 'reservier_betrag', 'sperr_credits'):
+            stufe[feld] = cloud._credits(24)
+        self.assertTrue(self.c._schritt())
+        self.assertFalse(self.netz.bestellungen)
+        self.assertEqual(self.zeile(alt)['zustand'], 'angehalten')
+        self.nein('preis', 'fortsetzen', id=alt)
+        ersatz = self.ok('ersatz_angebot', id=alt)
+        self.ok('einstellungen', grenze_monat=23)
+        self.nein('grenze_monat', 'bestellen', angebot_id=ersatz['id'])
+        self.assertEqual(self.zeile(alt)['zustand'], 'angehalten')
+        self.assertEqual(self.buchung(alt), ('reserviert', 18, None))
+        self.ok('einstellungen', grenze_monat=24)
+        neu = self.ok('bestellen', angebot_id=ersatz['id'])['auftraege'][0]
+        self.assertEqual((self.zeile(alt)['zustand'], self.buchung(alt)), ('storniert', ('frei', 0, None)))
+        self.assertEqual(self.buchung(neu), ('reserviert', 24, None))
+        self.assertEqual(self.ok('bestellen', angebot_id=ersatz['id'])['auftraege'], [neu])
+
+    def test_bis_zu_volle_reserve_offen_nachholen_sperre_und_entwertung(self):
+        self.einrichten()
+        for betrag in (7.74, 1.45):
+            aid = self.order(VARIABEL)
+            self.assertEqual(self.buchung(aid), ('reserviert', 20, None))
+            self.c._schritt()
+            task = self.zeile(aid)['task_id']
+            self.netz.antworten[task] = ('processing', 0, None, None)
+            self.zeit += 5
+            self.c._schritt()
+            self.assertEqual(self.buchung(aid), ('reserviert', 20, None))
+            self.zeit += 1500
+            self.c._schritt()
+            self.assertEqual(self.zeile(aid)['zustand'], 'offen')
+            self.assertEqual(self.buchung(aid), ('reserviert', 20, None))
+            self.neu_starten()
+            self.ok('stand_abfragen', id=aid)
+            self.laden(aid, credits=betrag)
+            self.assertEqual(self.netz.abfragen[-1], task)
+            self.assertEqual(self.buchung(aid), ('berechnet', betrag, betrag))
+            self.assertFalse(self.c.stand()['modelle'][1]['gesperrt'])
+        teuer = self.order(VARIABEL)
+        self.c._schritt()
+        unverbraucht = self.angebot(VARIABEL)
+        angehalten = self.order(VARIABEL)
+        wartend = self.order(VARIABEL)
+        with self.c._db(True) as db:
+            db.execute("UPDATE auftraege SET zustand='hochladen' WHERE id=?", (angehalten,))
+            db.execute("UPDATE auftraege SET naechste=? WHERE id=?", (self.zeit + 30, wartend))
+        self.laden(teuer, credits=20.01)
+        self.assertTrue(self.c.stand()['modelle'][1]['gesperrt'])
+        self.assertEqual(self.zeile(angehalten)['zustand'], 'angehalten')
+        self.assertEqual(self.zeile(wartend)['zustand'], 'angehalten')
+        self.ok('entsperren', modell_id=VARIABEL)
+        self.nein('ablauf', 'bestellen', angebot_id=unverbraucht['id'])
+        self.assertEqual(len(self.netz.bestellungen), 3)
+
+    def test_annahme_fail_null_behaelt_belastung_und_explizite_erstattung(self):
+        self.erweitertes_profil(buchung_ab='annahme')
+        self.einrichten()
+        self.assertTrue(self.angebot()['hinweis_annahme'])
+        self.netz.annahme = lambda task: (task, cloud._credits(212.5))
+        for meldung in (None, 0):
+            aid = self.order()
+            self.c._schritt()
+            self.assertEqual(self.buchung(aid), ('berechnet', 212.5, 212.5))
+            task = self.zeile(aid)['task_id']
+            self.zeit += 1500
+            self.c._schritt()
+            self.assertEqual(self.buchung(aid), ('berechnet', 212.5, 212.5))
+            self.ok('stand_abfragen', id=aid)
+            self.netz.antworten[task] = ('fail', meldung, None, None)
+            self.c._schritt()
+            self.assertEqual(self.buchung(aid), ('berechnet', 212.5, 212.5) if meldung is None else ('frei', 0, 0))
+            self.assertEqual(self.zeile(aid)['quelle'], 'kie.ai' if meldung is None else 'frei')
+            self.ok('entsperren', modell_id=FEST)
+
+    def test_unklar_manuelle_zuordnung_keine_entlastung_bei_fremd_null_oder_null_wert(self):
+        self.einrichten()
+        for name, meldung, zwischen in [('gleiches-modell', 0, None), ('null', None, 30)]:
+            aid = self.order(VARIABEL)
+            self.netz.annahme = mock.Mock(side_effect=TimeoutError(TESTWERT))
+            self.c._schritt()
+            self.assertEqual(self.zeile(aid)['zustand'], 'unklar')
+            self.assertEqual(self.buchung(aid), ('reserviert', 20, None))
+            self.nein('zustand', 'freigeben', id=aid)
+            self.nein('zustand', 'stornieren', id=aid)
+            self.assertTrue(self.angebot(VARIABEL)['unklarer_vorgaenger'])
+            self.ok('verbuchen', id=aid)
+            abgleich = self.c.modelle[VARIABEL]['arten']['bild']
+            self.netz.antworten[name] = ('generating', None, abgleich, None)
+            self.ok('zuordnen', id=aid, task_id=name)
+            if zwischen:
+                self.netz.antworten[name] = ('processing', cloud._credits(zwischen), abgleich, None)
+                self.c._schritt()
+                self.zeit += 5
+            self.netz.antworten[name] = ('fail', meldung, abgleich, None)
+            self.c._schritt()
+            self.assertEqual(self.buchung(aid), ('berechnet', zwischen or 20, zwischen or 0))
+            with self.c._db() as db:
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM buchungen WHERE auftrag_id=?', (aid,)).fetchone()[0], 1)
+            self.ok('entsperren', modell_id=VARIABEL)
+
+    def test_abschluss_success_null_behaelt_juengsten_bestaetigten_wert(self):
+        self.einrichten()
+        aid = self.order(VARIABEL)
+        self.c._schritt()
+        task = self.zeile(aid)['task_id']
+        self.netz.antworten[task] = ('processing', cloud._credits(8), None, None)
+        self.zeit += 5
+        self.c._schritt()
+        self.netz.antworten[task] = ('processing', cloud._credits(3), None, None)
+        self.zeit += 5
+        self.c._schritt()
+        self.assertEqual(self.buchung(aid), ('reserviert', 20, 3))
+        self.laden(aid, credits=None)
+        self.assertEqual(self.buchung(aid), ('berechnet', 3, 3))
+
+    def test_unklar_zugeordnetes_success_darf_datei_laden_ohne_reserve_zu_senken(self):
+        self.einrichten()
+        aid = self.order(VARIABEL)
+        self.netz.annahme = mock.Mock(side_effect=TimeoutError)
+        self.c._schritt()
+        modell = self.c.modelle[VARIABEL]['arten']['bild']
+        self.netz.antworten['manuell'] = ('success', cloud._credits(7.74), modell, URL)
+        self.ok('zuordnen', id=aid, task_id='manuell')
+        self.c._schritt()
+        self.assertEqual(self.zeile(aid)['zustand'], 'fertig')
+        self.assertEqual(self.buchung(aid), ('berechnet', 20, 7.74))
+        self.assertEqual(self.netz.downloads, [URL])
+        self.assertEqual(len(self.netz.bestellungen), 1)
+
+    def test_zuordnung_prueft_auftrag_modell_und_status_vor_dem_speichern(self):
+        self.einrichten()
+        aid = self.order()
+        self.netz.annahme = mock.Mock(side_effect=TimeoutError)
+        self.c._schritt()
+        stand = [('fehlend', 'aufgabe', cloud.CloudFehler('aufgabe')),
+                 ('fremd', 'aufgabe', ('success', 0, 'fremdes-modell', URL)),
+                 ('status', 'aufgabe', ('falscher-status', None, FEST, None)),
+                 ('offline', 'netz', TimeoutError()),
+                 ('schluessel', 'schluessel_abgelehnt', cloud.CloudFehler('schluessel_abgelehnt'))]
+        for task, code, antwort in stand:
+            with self.subTest(task=task), mock.patch.object(self.netz, 'stand', side_effect=[antwort]):
+                self.nein(code, 'zuordnen', id=aid, task_id=task)
+                z = self.zeile(aid)
+                self.assertEqual((z['zustand'], z['task_id'], z['unbestaetigt']), ('unklar', None, 0))
+                self.assertEqual(self.buchung(aid), ('reserviert', 18, None))
+        self.netz.antworten['aufgabe-1'] = ('waiting', None, FEST, None)
+        self.ok('zuordnen', id=aid, task_id='aufgabe-1')
+        self.assertEqual(self.zeile(aid)['task_id'], 'aufgabe-1')
+        self.assertEqual(self.zeile(aid)['unbestaetigt'], 1)
+
+    def test_zuordnung_prueft_eindeutigkeit_nach_recordinfo_erneut(self):
+        self.einrichten()
+        self.netz.annahme = mock.Mock(side_effect=TimeoutError)
+        zuerst, danach = self.order(), self.order()
+        self.c._schritt()
+        self.c._schritt()
+
+        def stand(_task):
+            with self.c._db(True) as db:
+                db.execute("UPDATE auftraege SET task_id='in-der-zwischenzeit' WHERE id=?", (zuerst,))
+            return 'waiting', None, FEST, None
+
+        with mock.patch.object(self.netz, 'stand', side_effect=stand):
+            self.nein('aufgabe', 'zuordnen', id=danach, task_id='in-der-zwischenzeit')
+        self.assertEqual(self.zeile(danach)['zustand'], 'unklar')
+        self.assertIsNone(self.zeile(danach)['task_id'])
+        self.assertFalse(self.c._defekt)
+
+    def test_bestaetigt_12_auf_7_dann_null_beim_datei_nachladen(self):
+        self.einrichten()
+        aid = self.order(VARIABEL)
+        self.c._schritt()
+        task = self.zeile(aid)['task_id']
+        self.netz.antworten[task] = ('generating', cloud._credits(12), None, None)
+        self.zeit += 5
+        self.c._schritt()
+        self.assertEqual(self.buchung(aid), ('reserviert', 20, 12))
+        self.netz.download_fehler.add(URL)
+        self.laden(aid, credits=7)
+        self.assertEqual(self.zeile(aid)['zustand'], 'abholen')
+        self.assertEqual(self.buchung(aid), ('berechnet', 7, 7))
+        self.netz.antworten[task] = ('success', None, None, URL + '-neu')
+        self.ok('datei_laden', id=aid)
+        self.c._schritt()
+        self.assertEqual(self.zeile(aid)['zustand'], 'fertig')
+        self.assertEqual(self.buchung(aid), ('berechnet', 7, 7))
+        self.assertEqual(self.zeile(aid)['quelle'], 'kie.ai')
+        self.assertEqual(len(self.netz.bestellungen), 1)
+
+    def test_absturzpunkte_und_wiederanlauf(self):
+        self.einrichten()
+        for stelle in ('vor_senden', 'nach_senden', 'nach_annahme', 'nach_task_id'):
+            with self.subTest(stelle=stelle):
+                vorher = len(self.netz.bestellungen)
+                aid = self.order()
+                if stelle == 'vor_senden':
+                    with mock.patch.object(self.c, '_versandbeginn', side_effect=StromAus):
+                        with self.assertRaises(StromAus):
+                            self.c._schritt()
+                elif stelle == 'nach_senden':
+                    with mock.patch.object(self.netz, 'bestellen', side_effect=StromAus):
+                        with self.assertRaises(StromAus):
+                            self.c._schritt()
+                elif stelle == 'nach_annahme':
+                    with mock.patch.object(self.c, '_sendeantwort', side_effect=StromAus):
+                        with self.assertRaises(StromAus):
+                            self.c._schritt()
+                else:
+                    self.c._schritt()
+                self.neu_starten()
+                zustand = self.zeile(aid)['zustand']
+                if stelle in ('vor_senden', 'nach_task_id'):
+                    self.assertEqual(zustand, 'wartet' if stelle == 'vor_senden' else 'laeuft')
+                    if zustand == 'wartet':
+                        self.c._schritt()
+                    self.laden(aid)
+                    self.assertEqual(self.zeile(aid)['zustand'], 'fertig')
+                else:
+                    self.assertEqual(zustand, 'unklar')
+                    self.assertFalse(self.c._schritt())
+                self.assertEqual(len(self.netz.bestellungen) - vorher, int(stelle != 'nach_senden'))
+
+    def test_netzfehler_kein_retry_und_belegte_ablehnung(self):
+        self.einrichten()
+        for fehler in (TimeoutError(), RemoteDisconnected(), urllib.error.URLError('getrennt'),
+                       urllib.error.HTTPError(URL, 503, 'unbekannt', {}, None)):
+            self.netz.annahme = mock.Mock(side_effect=fehler)
+            aid = self.order()
+            self.c._schritt()
+            self.zeit += 60
+            self.neu_starten()
+            self.assertFalse(self.c._schritt())
+            self.assertEqual(self.buchung(aid), ('reserviert', 18, None))
+            self.assertEqual(self.zeile(aid)['zustand'], 'unklar')
+            self.netz.annahme.assert_called_once()
+        for code in (401, 402, 422, 429):
+            self.netz.annahme = lambda task: (code, None)
+            aid = self.order()
+            self.c._schritt()
+            if code == 429:
+                self.assertEqual(self.zeile(aid)['zustand'], 'wartet')
+                self.assertFalse(self.c._schritt())
+                self.zeit += 31
+                self.netz.annahme = None
+                self.c._schritt()
+                self.assertEqual(self.zeile(aid)['zustand'], 'laeuft')
+            else:
+                self.assertEqual(self.zeile(aid)['zustand'], 'fehler')
+                self.assertEqual(self.buchung(aid), ('frei', 0, None))
+
+    def test_create_task_lehnt_nur_eindeutiges_http_4xx_ab(self):
+        self.einrichten()
+        nachbau = self.c.netz
+        for status, code, zustand, buchung in ((422, 422, 'fehler', ('frei', 0, None)),
+                                              (200, 422, 'unklar', ('reserviert', 18, None)),
+                                              (200, 429, 'unklar', ('reserviert', 18, None))):
+            with self.subTest(http=status, code=code):
+                self.c.netz = nachbau
+                aid = self.order()
+                kie = cloud.Kie(self.cfg)
+                self.c.netz = kie
+                inhalt = BytesIO(json.dumps({'code': code, 'data': None, 'msg': 'Test'}).encode())
+                inhalt.status = status
+                transport = (mock.Mock(return_value=inhalt) if status == 200 else mock.Mock(
+                    side_effect=urllib.error.HTTPError(URL, status, 'Test', {}, inhalt)))
+                with mock.patch.object(kie.opener, 'open', transport):
+                    self.assertTrue(self.c._schritt())
+                    self.zeit += 31
+                    self.assertFalse(self.c._schritt())
+                    transport.assert_called_once()
+                self.assertEqual(self.zeile(aid)['zustand'], zustand)
+                self.assertEqual(self.buchung(aid), buchung)
+
+    def test_create_task_http_429_ohne_data_bleibt_unklar_ohne_zweitversand(self):
+        self.einrichten()
+        aid = self.order()
+        kie = cloud.Kie(self.cfg)
+        self.c.netz = kie
+        inhalt = BytesIO(b'{"code":429,"msg":"rate limit"}')
+        fehler = urllib.error.HTTPError(URL, 429, 'Test', {}, inhalt)
+        with mock.patch.object(kie.opener, 'open', side_effect=fehler) as anfrage:
+            self.assertTrue(self.c._schritt())
+            self.zeit += 31
+            self.assertFalse(self.c._schritt())
+        anfrage.assert_called_once()
+        self.assertEqual(self.zeile(aid)['zustand'], 'unklar')
+        self.assertEqual(self.buchung(aid), ('reserviert', 18, None))
+
+    def test_stornierung_vor_und_warten_beenden_nach_versandbeginn(self):
+        self.einrichten()
+        for zustand in ('wartet', 'hochladen', 'angehalten'):
+            aid = self.order()
+            with self.c._db(True) as db:
+                db.execute('UPDATE auftraege SET zustand=? WHERE id=?', (zustand, aid))
+            self.ok('stornieren', id=aid)
+            self.assertEqual(self.buchung(aid), ('frei', 0, None))
+        aid = self.order()
+        self.c._versandbeginn(aid, 'wartet')
+        self.ok('warten_beenden', id=aid)
+        self.c._sendeantwort(aid, 'abgebrochen-aber-angenommen')
+        self.assertEqual(self.zeile(aid)['zustand'], 'offen')
+        self.assertEqual(self.buchung(aid), ('reserviert', 18, None))
+
+    def test_offener_auftrag_bleibt_nach_151_abschluessen_abrufbar(self):
+        self.einrichten()
+        aid = self.order()
+        self.c._schritt()
+        self.ok('warten_beenden', id=aid)
+        self.ok('einstellungen', grenze_monat=5000)
+        for _ in range(151):
+            self.ok('stornieren', id=self.order(prompt='Neuer Auftrag'))
+        self.assertIn(aid, {a['id'] for a in self.c.stand()['auftraege']})
+        self.assertEqual(self.c.api(aid=aid)[1]['zustand'], 'offen')
+
+    def test_nachladen_ergebnisadressen_und_zweites_bild_getrennter_auftraege(self):
+        self.erweitertes_profil(anzahl_max=2)
+        self.einrichten()
+        a = self.angebot(anzahl=2)
+        eins, zwei = self.ok('bestellen', angebot_id=a['id'])['auftraege']
+        self.c._schritt()
+        self.c._schritt()
+        self.netz.download_fehler.add(URL + '-alt')
+        for aid, url in ((eins, URL), (zwei, URL + '-alt')):
+            task = self.zeile(aid)['task_id']
+            self.netz.antworten[task] = ('success', cloud._credits(18), None, url)
+        self.zeit += 10
+        self.c._schritt()
+        self.c._schritt()
+        self.assertEqual(self.zeile(eins)['zustand'], 'fertig')
+        self.assertEqual(self.zeile(zwei)['zustand'], 'abholen')
+        self.neu_starten()
+        task = self.zeile(zwei)['task_id']
+        self.netz.antworten[task] = ('success', None, None, URL + '-neu')
+        self.ok('datei_laden', id=zwei)
+        self.c._schritt()
+        self.assertEqual(self.netz.downloads, [URL, URL + '-alt', URL + '-neu'])
+        self.assertEqual(len(self.netz.bestellungen), 2)
+        self.assertEqual(self.zeile(zwei)['zustand'], 'fertig')
+
+    def test_vorlagen_realpfad_angebot_sha_groesse_und_alle_vor_upload_pruefen(self):
+        self.erweitertes_profil(arten={'bearbeiten': 'test-edit'}, max_vorlagen=2, vorlagen_feld='input_urls')
+        self.einrichten()
+        (self.root / 'a.png').write_bytes(png())
+        for name in ('a.png', 'b.png'):
+            (self.wurzel / name).write_bytes(png(vorher=[(b'tEXt', b'workflow\x00privater Pfad')]))
+        vs = [dict(art='bibliothek', pfad=f'{name}.png') for name in ('a', 'b')]
+        for falsch in ([dict(art='datei', pfad=str(self.root / 'a.png'))],
+                       [dict(art='bibliothek', pfad='../a.png')], vs + vs[:1]):
+            self.nein('vorlage', 'angebot', modell_id=FEST, format='quadrat', prompt='Test', art='bearbeiten', vorlagen=falsch)
+        a = self.angebot(art='bearbeiten', vorlagen=vs)
+        original = (self.wurzel / 'b.png').read_bytes()
+        self.assertEqual([v['name'] for v in a['vorlagen']], ['a.png', 'b.png'])
+        aid = self.ok('bestellen', angebot_id=a['id'])['auftraege'][0]
+        d = json.loads(self.zeile(aid)['daten'])
+        self.assertEqual(d['vorlagen'][1]['sha256'], hashlib.sha256(original).hexdigest())
+        self.assertEqual(d['vorlagen'][1]['groesse'], len(original))
+        (self.wurzel / 'b.png').write_bytes(png())
+        self.c._schritt()
+        self.assertFalse(self.netz.uploads)
+        self.assertEqual(self.zeile(aid)['zustand'], 'storniert')
+        self.assertEqual(self.buchung(aid), ('frei', 0, None))
+        (self.wurzel / 'b.png').write_bytes(original)
+        aid = self.order(art='bearbeiten', vorlagen=vs)
+        hochladen = self.netz.hochladen
+
+        def datei_veraendern(png_daten, pos):
+            (self.wurzel / 'b.png').write_bytes(b'Veraendert')
+            return hochladen(png_daten, pos)
+
+        with mock.patch.object(self.netz, 'hochladen', side_effect=datei_veraendern):
+            self.c._schritt()
+        self.assertEqual(self.zeile(aid)['zustand'], 'laeuft')
+        self.assertEqual(self.netz.uploads, [cloud.png_bereinigen(original)] * 2)
+        self.assertEqual(self.netz.bestellungen[-1][2]['input_urls'], ['https://upload.example/1', 'https://upload.example/2'])
+
+    def test_seedance_startbild_adaptive_und_vorlage_groesse(self):
+        self.erweitertes_profil(arten={'video_bild': 'bytedance/seedance-2-5'}, max_vorlagen=2,
+                                format_mit_startbild='adaptive', frist_sekunden=2400)
+        self.einrichten()
+        pfad = self.wurzel / 'Start.png'
+        pfad.write_bytes(png())
+        vs = [dict(art='bibliothek', pfad=pfad.name)]
+        aid = self.order(art='video_bild', format='video169', vorlagen=vs)
+        self.assertEqual(json.loads(self.zeile(aid)['daten'])['frist_sekunden'], 2400)
+        self.c._schritt()
+        self.assertEqual(self.netz.bestellungen[0][2]['aspect_ratio'], 'adaptive')
+        self.assertEqual(self.netz.bestellungen[0][2]['first_frame_url'], 'https://upload.example/1')
+        with pfad.open('wb') as f:
+            f.truncate(30 * cloud.MB + 1)
+        self.nein('vorlage', 'angebot', modell_id=FEST, art='video_bild', format='video169', prompt='Test', vorlagen=vs)
+
+    def test_geplant_wird_wiederaufgenommen_und_info_ohne_begleitdatei(self):
+        self.einrichten()
+        aid = self.order()
+        self.c._schritt()
+        sha = hashlib.sha256(png()).hexdigest()
+
+        def absturz(f, daten):
+            self.assertEqual(self.journal(aid)['zustand'], 'geplant')
+            self.assertFalse(Path(f['pfad']).exists())
+            raise StromAus
+
+        with mock.patch.object(self.c, '_veroeffentlichen', side_effect=absturz):
+            with self.assertRaises(StromAus):
+                self.laden(aid)
+        f = self.journal(aid)
+        self.assertEqual(f['sha256'], sha)
+        fremde_json = Path(f['pfad'] + '.json')
+        fremde_json.write_text('{"art":"bild","prompt":"Fremd"}', encoding='utf-8')
+        self.neu_starten()
+        self.c._schritt()
+        self.assertEqual(len(self.netz.downloads), 2)
+        self.assertIn('Fremd', fremde_json.read_text(encoding='utf-8'))
+        f = self.journal(aid)
+        self.assertEqual(f['zustand'], 'veroeffentlicht')
+        self.assertNotEqual(f['pfad'] + '.json', str(fremde_json))
+        pfad = Path(f['pfad'])
+        s = studio.Studio.__new__(studio.Studio)
+        s.cloud = self.c
+        meta = Path(f['pfad'] + '.json')
+        for inhalt in (None, b'{defekt'):
+            if inhalt is None:
+                meta.unlink()
+            else:
+                meta.write_bytes(inhalt)
+            info = s._info(str(pfad), pfad.stat(), {}, nur_lesen=True)
+            self.assertEqual((info['anbieter'], info['cloud']['credits'], info['breite']), ('kie.ai', 18, 1))
+
+    def test_geplant_bei_vorhandenem_medium_legt_nur_json_neu_an(self):
+        self.einrichten()
+        aid = self.order()
+        self.c._schritt()
+        self.laden(aid)
+        f = self.journal(aid)
+        self.c._datei_update(f, "zustand='geplant'")
+        meta = Path(f['pfad'] + '.json')
+        meta.unlink()
+        self.neu_starten()
+        self.assertTrue(meta.is_file())
+        self.assertEqual(self.journal(aid)['zustand'], 'veroeffentlicht')
+        self.assertEqual(self.netz.downloads, [URL])
+
+    def test_geplant_neuer_stamm_und_alte_eigene_json_nach_absturz(self):
+        self.einrichten()
+        aid = self.order()
+        self.c._schritt()
+        schreiben = self.c._neu_schreiben
+
+        def kollision_beim_medium(pfad, fn):
+            if not pfad.endswith('.json'):
+                Path(pfad).write_bytes(b'Fremd')
+                raise StromAus
+            schreiben(pfad, fn)
+
+        with mock.patch.object(self.c, '_neu_schreiben', side_effect=kollision_beim_medium):
+            with self.assertRaises(StromAus):
+                self.laden(aid)
+        f = self.journal(aid)
+        alt_json = Path(f['pfad'] + '.json')
+        self.assertTrue(alt_json.is_file())
+        with mock.patch.object(cloud._CloudDatei, 'entfernen', side_effect=StromAus):
+            with self.assertRaises(StromAus):
+                self.c._veroeffentlichen(f)
+        self.assertEqual(self.journal(aid)['quelle_json'], str(alt_json))
+        self.neu_starten()
+        self.c._schritt()
+        self.assertFalse(alt_json.exists())
+        self.assertEqual(Path(f['pfad']).read_bytes(), b'Fremd')
+        self.assertEqual(self.journal(aid)['zustand'], 'veroeffentlicht')
+
+    def test_veroeffentlichen_schuetzt_json_und_prueft_medium_vor_commit(self):
+        self.einrichten()
+        aid = self.order()
+        self.c._schritt()
+        schreiben = self.c._neu_schreiben
+        fremde_pfade = []
+
+        def dateien_austauschen(pfad, fn):
+            schreiben(pfad, fn)
+            if pfad.endswith('.json') or fremde_pfade:
+                return
+            medium = Path(pfad)
+            json_pfad = Path(pfad + '.json')
+            fremde_json = json_pfad.with_suffix('.fremd')
+            fremde_json.write_bytes(b'Fremde JSON')
+            with self.assertRaises(PermissionError):
+                fremde_json.replace(json_pfad)
+            with self.assertRaises(PermissionError):
+                json_pfad.write_bytes(b'Fremde JSON')
+            medium.write_bytes(b'Fremdes Medium')
+            fremde_pfade.append((medium, fremde_json))
+
+        with mock.patch.object(self.c, '_neu_schreiben', side_effect=dateien_austauschen):
+            self.laden(aid)
+        fremd, unveraendert = fremde_pfade[0]
+        f = self.journal(aid)
+        self.assertEqual(f['zustand'], 'veroeffentlicht')
+        self.assertNotEqual(f['pfad'], str(fremd))
+        self.assertEqual(fremd.read_bytes(), b'Fremdes Medium')
+        self.assertEqual(unveraendert.read_bytes(), b'Fremde JSON')
+        self.assertEqual(Path(f['pfad']).read_bytes(), png())
+        self.assertTrue(self.c._json_eigen(f['pfad'] + '.json', f))
+
+    def test_veroeffentlichen_weicht_fremder_json_vor_der_handlesperre_aus(self):
+        self.einrichten()
+        aid = self.order()
+        self.c._schritt()
+        schreiben = self.c._meta_datei
+        fremde_pfade = []
+
+        def erste_json_ersetzen(f, pfad):
+            schreiben(f, pfad)
+            if not fremde_pfade:
+                fremd = Path(pfad + '.json')
+                fremd.write_text('{"auftrag":"fremd"}', encoding='utf-8')
+                fremde_pfade.append(fremd)
+
+        with mock.patch.object(self.c, '_meta_datei', side_effect=erste_json_ersetzen):
+            self.laden(aid)
+        f = self.journal(aid)
+        self.assertEqual(f['zustand'], 'veroeffentlicht')
+        self.assertNotEqual(f['pfad'] + '.json', str(fremde_pfade[0]))
+        self.assertEqual(json.loads(fremde_pfade[0].read_text(encoding='utf-8')), {'auftrag': 'fremd'})
+        self.assertTrue(self.c._json_eigen(f['pfad'] + '.json', f))
+
+    def test_wiederanlauf_ignoriert_zehntausendfach_verschachtelte_fremd_json(self):
+        self.einrichten()
+        aid = self.order()
+        self.c._schritt()
+        self.laden(aid)
+        f = self.journal(aid)
+        self.c._datei_update(f, "zustand='geplant'")
+        fremd_json = Path(f['pfad'] + '.json')
+        inhalt = ('[' * 10000 + '0' + ']' * 10000).encode()
+        fremd_json.write_bytes(inhalt)
+        self.assertFalse(self.c._json_eigen(str(fremd_json), f))
+        self.neu_starten()
+        self.assertEqual(self.journal(aid)['zustand'], 'veroeffentlicht')
+        self.assertNotEqual(self.journal(aid)['pfad'], f['pfad'])
+        self.assertEqual(fremd_json.read_bytes(), inhalt)
+        self.assertFalse(self.c._defekt)
+        fremd = Path(f['pfad'])
+        fremd.write_bytes(b'Fremdes Medium')
+        s = studio.Studio.__new__(studio.Studio)
+        s.cloud = self.c
+        self.assertIsNone(s._info(str(fremd), fremd.stat(), {}))
+
+    def test_wiederanlauf_setzt_nach_recursionerror_den_naechsten_eintrag_fort(self):
+        self.einrichten()
+        ids = []
+        for _ in range(2):
+            aid = self.order()
+            self.c._schritt()
+            self.laden(aid)
+            self.c._datei_update(self.journal(aid), "zustand='geplant'")
+            ids.append(aid)
+        veroeffentlichen = cloud.Cloud._veroeffentlichen
+
+        def tiefe_json(c, f):
+            if f['auftrag_id'] == ids[0]:
+                raise RecursionError
+            return veroeffentlichen(c, f)
+
+        with mock.patch.object(cloud.Cloud, '_veroeffentlichen', tiefe_json):
+            self.neu_starten()
+        self.assertEqual([self.journal(a)['zustand'] for a in ids], ['geplant', 'veroeffentlicht'])
+        self.assertIn('Studio Cloud: datei (RecursionError)', self.log)
+        self.assertFalse(self.c._defekt)
+
+    def test_handle_rename_blockiert_austausch_von_medium_und_json(self):
+        self.einrichten()
+        zielordner = self.wurzel / 'Ziel'
+        zielordner.mkdir()
+        aid = self.order()
+        self.c._schritt()
+        self.laden(aid)
+        ursprung = Path(self.journal(aid)['pfad'])
+        umbenennen = cloud._CloudDatei.verschieben
+        quellen = []
+
+        def austausch_versuchen(datei, ziel, ordner):
+            quelle = Path(datei.finaler_pfad())
+            quellen.append(quelle)
+            fremd = self.wurzel / 'fremd'
+            fremd.write_bytes(b'Fremd')
+            with self.assertRaises(PermissionError):
+                fremd.replace(quelle)
+            with self.assertRaises(PermissionError):
+                quelle.write_bytes(b'Fremd')
+            self.assertEqual(fremd.read_bytes(), b'Fremd')
+            return umbenennen(datei, ziel, ordner)
+
+        with mock.patch.object(cloud._CloudDatei, 'verschieben', austausch_versuchen):
+            rel = self.c.datei_aktion(ursprung, 'Ziel')
+        self.assertEqual(quellen, [ursprung, Path(str(ursprung) + '.json')])
+        self.assertEqual((self.wurzel / rel).read_bytes(), png())
+        f = self.journal(aid)
+        self.assertTrue(self.c._json_eigen(f['pfad'] + '.json', f))
+
+    def test_handle_rename_bei_zielkollision_waehlt_neuen_stamm_ohne_ueberschreiben(self):
+        self.einrichten()
+        zielordner = self.wurzel / 'Ziel'
+        zielordner.mkdir()
+        aid = self.order()
+        self.c._schritt()
+        self.laden(aid)
+        ursprung = Path(self.journal(aid)['pfad'])
+        urspruengliches_ziel = zielordner / ursprung.name
+        umbenennen = cloud._CloudDatei.verschieben
+
+        def ziel_besetzen(datei, ziel, ordner):
+            if Path(ziel) == urspruengliches_ziel:
+                Path(ziel).write_bytes(b'Fremd')
+            return umbenennen(datei, ziel, ordner)
+
+        with mock.patch.object(cloud._CloudDatei, 'verschieben', ziel_besetzen):
+            rel = self.c.datei_aktion(ursprung, 'Ziel')
+        self.assertEqual(urspruengliches_ziel.read_bytes(), b'Fremd')
+        self.assertNotEqual(self.wurzel / rel, urspruengliches_ziel)
+        self.assertEqual((self.wurzel / rel).read_bytes(), png())
+        self.assertTrue(Path(str(self.wurzel / rel) + '.json').is_file())
+
+    def test_handle_rename_bindet_zielverzeichnis_gegen_junction_austausch(self):
+        import _winapi
+
+        self.einrichten()
+        ziel = self.wurzel / 'Ziel'
+        ziel.mkdir()
+        extern = self.root / 'Extern'
+        extern.mkdir()
+        aid = self.order()
+        self.c._schritt()
+        self.laden(aid)
+        quelle = Path(self.journal(aid)['pfad'])
+        umbenennen = cloud._CloudDatei.verschieben
+        update = self.c._datei_update
+        nach_medium_geprueft = False
+
+        def vor_kernelaufruf(datei, pfad, ordner):
+            self.assertEqual(Path(ordner.finaler_pfad()), ziel)
+            with self.assertRaises(PermissionError):
+                ziel.rename(self.wurzel / 'Ziel-Verschoben')
+            return umbenennen(datei, pfad, ordner)
+
+        def nach_medium_erledigt(f, sql, *werte):
+            nonlocal nach_medium_geprueft
+            zeile = update(f, sql, *werte)
+            if sql == 'medium_erledigt=1':
+                nach_medium_geprueft = True
+                with self.assertRaises(PermissionError):
+                    ziel.rename(self.wurzel / 'Ziel-Nach-Medium')
+            return zeile
+
+        with mock.patch.object(cloud._CloudDatei, 'verschieben', vor_kernelaufruf), \
+                mock.patch.object(self.c, '_datei_update', side_effect=nach_medium_erledigt):
+            rel = self.c.datei_aktion(quelle, ziel.name)
+        self.assertTrue(nach_medium_geprueft)
+        self.assertEqual((self.wurzel / rel).read_bytes(), png())
+        self.assertFalse(list(extern.iterdir()))
+
+        self.einrichten()
+        neu = self.order()
+        self.c._schritt()
+        self.laden(neu)
+        quelle = Path(self.journal(neu)['pfad'])
+        zwischen = self.wurzel / 'Zwischen'
+        zwischen.mkdir()
+        original_open = cloud._CloudOrdner.__init__
+
+        def junction_vor_handle(ordner, pfad, *args):
+            zwischen.rmdir()
+            _winapi.CreateJunction(str(extern), str(zwischen))
+            return original_open(ordner, pfad, *args)
+
+        try:
+            with mock.patch.object(cloud._CloudOrdner, '__init__', junction_vor_handle):
+                with self.assertRaises((cloud.CloudFehler, OSError)):
+                    self.c.datei_aktion(quelle, zwischen.name)
+            self.assertEqual(quelle.read_bytes(), png())
+            self.assertFalse(list(extern.iterdir()))
+        finally:
+            zwischen.rmdir()
+
+    def test_verschieben_haelt_dasselbe_zielordner_handle_ueber_json_kollision(self):
+        self.einrichten()
+        zielordner = self.wurzel / 'Ziel'
+        zielordner.mkdir()
+        aid = self.order()
+        self.c._schritt()
+        self.laden(aid)
+        quelle = Path(self.journal(aid)['pfad'])
+        erster_zielpfad = zielordner / quelle.name
+        umbenennen = cloud._CloudDatei.verschieben
+        update = self.c._datei_update
+        neu_planen = self.c._verschieben_neu_planen
+        gesehene_handles = []
+        kollision_gelegt = False
+        replan_geprueft = False
+
+        def handle_merken(datei, pfad, ordner):
+            gesehene_handles.append(ordner.handle)
+            return umbenennen(datei, pfad, ordner)
+
+        def json_belegen(f, sql, *werte):
+            nonlocal kollision_gelegt
+            zeile = update(f, sql, *werte)
+            if sql == 'medium_erledigt=1' and not kollision_gelegt:
+                kollision_gelegt = True
+                Path(str(erster_zielpfad) + '.json').write_text('{"auftrag":"fremd"}', encoding='utf-8')
+            return zeile
+
+        def ordner_waehrend_replan_gesperrt(f, medium_da, json_da):
+            nonlocal replan_geprueft
+            replan_geprueft = True
+            with self.assertRaises(PermissionError):
+                zielordner.rename(self.wurzel / 'Ziel-Waehrend-Kollision')
+            return neu_planen(f, medium_da, json_da)
+
+        with mock.patch.object(cloud._CloudDatei, 'verschieben', handle_merken), \
+                mock.patch.object(self.c, '_datei_update', side_effect=json_belegen), \
+                mock.patch.object(self.c, '_verschieben_neu_planen', side_effect=ordner_waehrend_replan_gesperrt):
+            rel = self.c.datei_aktion(quelle, zielordner.name)
+        self.assertTrue(kollision_gelegt)
+        self.assertTrue(replan_geprueft)
+        self.assertGreaterEqual(len(gesehene_handles), 3)
+        self.assertEqual(len(set(gesehene_handles)), 1)
+        verschoben = self.wurzel / rel
+        self.assertNotEqual(verschoben, erster_zielpfad)
+        self.assertEqual(verschoben.read_bytes(), png())
+        self.assertIn('fremd', Path(str(erster_zielpfad) + '.json').read_text(encoding='utf-8'))
+
+    def test_neu_schreiben_exklusives_handle_schuetzt_neubelegten_tempnamen(self):
+        self.einrichten()
+        ziel = self.wurzel / 'exklusiv.json'
+        umbenennen = cloud._CloudDatei.verschieben
+        belegter_tmp = []
+
+        def nach_verschieben(datei, zielpfad, ordner):
+            tmp_pfad = Path(datei.finaler_pfad())
+            with self.assertRaises(PermissionError):
+                tmp_pfad.open('rb')
+            with self.assertRaises(PermissionError):
+                tmp_pfad.write_bytes(b'Manipuliert')
+            umbenennen(datei, zielpfad, ordner)
+            tmp_pfad.write_bytes(b'Neu belegter Tempname')
+            belegter_tmp.append(tmp_pfad)
+
+        with mock.patch.object(cloud._CloudDatei, 'verschieben', nach_verschieben):
+            self.c._neu_schreiben(str(ziel), lambda datei: datei.write(b'{"echt":1}'))
+        self.assertEqual(ziel.read_bytes(), b'{"echt":1}')
+        self.assertEqual(len(belegter_tmp), 1)
+        self.assertEqual(belegter_tmp[0].read_bytes(), b'Neu belegter Tempname')
+        belegter_tmp[0].unlink()
+
+    def test_verschieben_json_kollision_nach_medium_mit_neuem_stamm_und_keinem_download(self):
+        self.einrichten()
+        zielordner = self.wurzel / 'Ziel'
+        zielordner.mkdir()
+        aid = self.order()
+        self.c._schritt()
+        self.laden(aid)
+        quelle = Path(self.journal(aid)['pfad'])
+        ziel = zielordner / quelle.name
+        update = self.c._datei_update
+
+        def absturz_nach_medium(f, sql, *werte):
+            zeile = update(f, sql, *werte)
+            if sql == 'medium_erledigt=1':
+                Path(str(ziel) + '.json').write_text('{"auftrag":"fremd"}', encoding='utf-8')
+                raise StromAus
+            return zeile
+
+        with mock.patch.object(self.c, '_datei_update', side_effect=absturz_nach_medium):
+            with self.assertRaises(StromAus):
+                self.c.datei_aktion(quelle, zielordner.name)
+        self.assertTrue(ziel.is_file())
+        self.assertEqual(self.journal(aid)['zustand'], 'verschieben_geplant')
+        quelle.write_bytes(b'Fremdes Medium')
+        self.neu_starten()
+        f = self.journal(aid)
+        neu = Path(f['pfad'])
+        self.assertEqual(f['zustand'], 'veroeffentlicht')
+        self.assertNotEqual(neu, ziel)
+        self.assertEqual(neu.read_bytes(), png())
+        self.assertEqual(json.loads(Path(str(neu) + '.json').read_text(encoding='utf-8'))['auftrag'], aid)
+        self.assertFalse(ziel.exists())
+        self.assertIn('fremd', Path(str(ziel) + '.json').read_text(encoding='utf-8'))
+        self.assertEqual(quelle.read_bytes(), b'Fremdes Medium')
+        self.assertEqual(self.netz.downloads, [URL])
+
+    def test_papierkorb_absturz_nach_medium_und_wiederbelegter_pfad(self):
+        self.einrichten()
+        aid = self.order()
+        self.c._schritt()
+        self.laden(aid)
+        pfad = Path(self.journal(aid)['pfad'])
+        s = studio.Studio.__new__(studio.Studio)
+        s.cloud = self.c
+        s.wurzel = str(self.wurzel)
+        s._lock = threading.RLock()
+        s.auftraege = []
+
+        def absturz(pfade):
+            self.papierkorb(pfade)
+            raise StromAus
+
+        with mock.patch.object(self.c, 'papierkorb', side_effect=absturz):
+            with self.assertRaises(StromAus):
+                s.papierkorb([pfad.name])
+        self.assertFalse(pfad.exists())
+        self.assertEqual(self.journal(aid)['zustand'], 'entfernen_geplant')
+        pfad.write_bytes(b'Wiederbelegt')
+        self.neu_starten()
+        self.assertEqual(self.journal(aid)['zustand'], 'entfernt')
+        self.assertEqual(pfad.read_bytes(), b'Wiederbelegt')
+        ablage = pfad.parent / f'.studio-cloud-weg-{aid}-1'
+        self.assertEqual(self.papier, [str(ablage / pfad.name), str(ablage / (pfad.name + '.json'))])
+        self.assertFalse(ablage.exists())
+        self.assertEqual(self.netz.downloads, [URL])
+
+    def test_papierkorb_staging_nach_absturz_vor_shell_und_austausch_am_ursprung(self):
+        self.einrichten()
+        aid = self.order()
+        self.c._schritt()
+        self.laden(aid)
+        pfad = Path(self.journal(aid)['pfad'])
+        ablage = pfad.parent / f'.studio-cloud-weg-{aid}-1'
+        bereit = ablage / pfad.name
+        umbenennen = cloud._CloudDatei.verschieben
+
+        def austausch_versuchen(datei, ziel, ordner):
+            with self.assertRaises(PermissionError):
+                Path(datei.finaler_pfad()).rename(pfad.with_suffix('.fremd'))
+            return umbenennen(datei, ziel, ordner)
+
+        with mock.patch.object(cloud._CloudDatei, 'verschieben', austausch_versuchen), \
+                mock.patch.object(self.c, 'papierkorb', side_effect=StromAus):
+            with self.assertRaises(StromAus):
+                self.c.datei_aktion(pfad)
+        self.assertEqual(bereit.read_bytes(), png())
+        self.assertEqual(self.journal(aid)['medium_erledigt'], 0)
+        pfad.write_bytes(b'Neues Medium')
+        self.neu_starten()
+        self.assertEqual(self.journal(aid)['zustand'], 'entfernt')
+        self.assertEqual(self.papier[0], str(bereit))
+        self.assertEqual(pfad.read_bytes(), b'Neues Medium')
+        self.assertFalse(ablage.exists())
+
+    def test_papierkorb_blockiert_ueberschreiben_und_neuanlage_beim_shell_start(self):
+        self.einrichten()
+        aid = self.order()
+        self.c._schritt()
+        self.laden(aid)
+        f = self.journal(aid)
+        pfad = Path(f['pfad'])
+        ablage = pfad.parent / f'.studio-cloud-weg-{aid}-1'
+        bereit = ablage / pfad.name
+        fremd = self.wurzel / 'Fremd.txt'
+        fremd.write_bytes(b'Fremd')
+
+        def austausch(pfade):
+            self.assertEqual(pfade, [str(bereit)])
+            with self.assertRaises(PermissionError):
+                ablage.rename(ablage.with_name('Abgeloeste-Ablage'))
+            with self.assertRaises(PermissionError):
+                bereit.write_bytes(b'Fremd')
+            # Der Schutz muss auch einen anderen, noch unbenutzten Namen sperren.
+            with self.assertRaises(PermissionError):
+                (ablage / 'anderer-name').write_bytes(b'Fremd')
+            with self.assertRaises(PermissionError):
+                (ablage / 'neuer-ordner').mkdir()
+            bereit.unlink()
+            with self.assertRaises(PermissionError):
+                bereit.write_bytes(b'Fremd')
+            with self.assertRaises(PermissionError):
+                fremd.rename(bereit)
+            return False
+
+        update = self.c._datei_update
+        fehler_commit_blockiert = False
+
+        def einmal_busy_beim_fehler_commit(f_zeile, sql, *werte):
+            nonlocal fehler_commit_blockiert
+            if sql.endswith('=-1') and not fehler_commit_blockiert:
+                fehler_commit_blockiert = True
+                raise sqlite3.OperationalError('database is locked')
+            return update(f_zeile, sql, *werte)
+
+        with mock.patch('werkstatt.cloud.time.sleep'), \
+                mock.patch.object(self.c, '_datei_update', side_effect=einmal_busy_beim_fehler_commit), \
+                mock.patch.object(self.c, 'papierkorb', side_effect=austausch) as shell:
+            with self.assertRaises(cloud.CloudFehler) as fehler:
+                self.c.datei_aktion(pfad)
+        self.assertTrue(fehler_commit_blockiert)
+        shell.assert_called_once()
+        self.assertEqual(fehler.exception.code, 'datei')
+        f = self.journal(aid)
+        self.assertEqual((f['zustand'], f['medium_erledigt'], f['json_erledigt']), ('entfernen_geplant', -1, 0))
+        pruefdatei = ablage / 'nach-funktion'
+        pruefdatei.write_bytes(b'DACL wiederhergestellt')
+        pruefdatei.unlink()
+        self.assertEqual(fremd.read_bytes(), b'Fremd')
+        # Auch ein Neustart darf einen bestätigten Papierkorbfehler trotz fehlender Datei nicht als erledigt quittieren.
+        self.neu_starten()
+        f = self.journal(aid)
+        self.assertEqual((f['zustand'], f['medium_erledigt'], f['json_erledigt']), ('entfernen_geplant', -1, 0))
+
+    def test_papierkorb_echte_windows_shell_mit_datei_und_ordnerschutz(self):
+        self.einrichten()
+        aid = self.order()
+        self.c._schritt()
+        self.laden(aid)
+        pfad = Path(self.journal(aid)['pfad'])
+
+        def papierkorb(pfade):
+            self.assertTrue(winapi.in_papierkorb(pfade))
+            return True
+
+        with mock.patch.object(self.c, 'papierkorb', side_effect=papierkorb) as shell:
+            self.c.datei_aktion(pfad)
+        self.assertEqual(shell.call_count, 2)
+        self.assertEqual(self.journal(aid)['zustand'], 'entfernt')
+        self.assertFalse(pfad.exists())
+        self.assertFalse(Path(str(pfad) + '.json').exists())
+
+    def test_papierkorb_verweigert_fremddatei_im_staging(self):
+        self.einrichten()
+        aid = self.order()
+        self.c._schritt()
+        self.laden(aid)
+        pfad = Path(self.journal(aid)['pfad'])
+        with mock.patch.object(self.c, 'papierkorb', side_effect=StromAus):
+            with self.assertRaises(StromAus):
+                self.c.datei_aktion(pfad)
+        bereit = pfad.parent / f'.studio-cloud-weg-{aid}-1' / pfad.name
+        bereit.write_bytes(b'Fremdes Medium')
+        self.neu_starten()
+        self.assertEqual(self.journal(aid)['zustand'], 'entfernen_geplant')
+        self.assertEqual(bereit.read_bytes(), b'Fremdes Medium')
+        self.assertEqual(self.papier, [])
+
+    def test_junction_bietet_veroeffentlicht_verschiebt_und_repariert_nicht_nach_aussen(self):
+        import _winapi
+
+        self.einrichten()
+        extern = self.root / 'Extern'
+        extern.mkdir()
+        projekt = self.wurzel / 'Projekt'
+        projekt.mkdir()
+        aid = self.order(projekt=projekt.name)
+        self.c._schritt()
+        with mock.patch.object(self.c, '_veroeffentlichen', side_effect=StromAus):
+            with self.assertRaises(StromAus):
+                self.laden(aid)
+        projekt.rmdir()
+        _winapi.CreateJunction(str(extern), str(projekt))
+        self.addCleanup(projekt.rmdir)
+        self.nein('pfad', 'angebot', modell_id=FEST, art='bild', format='quadrat', prompt='Test', projekt=projekt.name)
+        self.neu_starten()
+        self.c._schritt()
+        self.assertEqual(self.journal(aid)['zustand'], 'geplant')
+        self.assertEqual(self.zeile(aid)['zustand'], 'abholen')
+        self.assertFalse(list(extern.iterdir()))
+        self.assertEqual(self.netz.downloads, [URL])
+
+        bild = self.order()
+        self.c._schritt()
+        self.laden(bild)
+        pfad = self.journal(bild)['pfad']
+        with self.assertRaisesRegex(cloud.CloudFehler, 'Studio-Ordner'):
+            self.c.datei_aktion(pfad, projekt.name)
+        self.assertTrue(Path(pfad).exists())
+        self.assertFalse(list(extern.iterdir()))
+
+    def test_papierkorb_wiederanlauf_verweigert_ersetzte_junction_quelle(self):
+        import _winapi
+
+        self.einrichten()
+        projekt = self.wurzel / 'Projekt'
+        projekt.mkdir()
+        aid = self.order(projekt=projekt.name)
+        self.c._schritt()
+        self.laden(aid)
+        pfad = Path(self.journal(aid)['pfad'])
+        with mock.patch.object(self.c, '_entfernen_abschliessen', side_effect=StromAus):
+            with self.assertRaises(StromAus):
+                self.c.datei_aktion(pfad)
+        extern = self.root / 'Extern'
+        projekt.rename(extern)
+        _winapi.CreateJunction(str(extern), str(projekt))
+        self.addCleanup(projekt.rmdir)
+        self.neu_starten()
+        self.assertEqual(self.journal(aid)['zustand'], 'entfernen_geplant')
+        self.assertTrue((extern / pfad.name).is_file())
+        self.assertTrue((extern / (pfad.name + '.json')).is_file())
+        self.assertEqual(self.papier, [])
+        self.assertEqual(self.netz.downloads, [URL])
+
+    def test_zwei_worker_koennen_unabhaengige_auftraege_nur_einmal_beanspruchen(self):
+        self.einrichten()
+        eins, zwei = self.order(), self.order()
+        barriere = threading.Barrier(2)
+        bestellen = self.netz.bestellen
+
+        def parallel(*args):
+            barriere.wait(timeout=5)
+            return bestellen(*args)
+
+        with mock.patch.object(self.netz, 'bestellen', side_effect=parallel), ThreadPoolExecutor(2) as pool:
+            self.assertEqual(list(pool.map(lambda _: self.c._schritt(), range(2))), [True, True])
+        self.assertEqual(len(self.netz.bestellungen), 2)
+        self.assertNotEqual(self.zeile(eins)['task_id'], self.zeile(zwei)['task_id'])
+        drei = self.order()
+        self.assertFalse(self.c._schritt())
+        self.assertEqual(self.zeile(drei)['zustand'], 'wartet')
+        self.ok('warten_beenden', id=eins)
+        self.assertTrue(self.c._schritt())
+        self.assertEqual(self.zeile(drei)['zustand'], 'laeuft')
+        self.assertEqual(len(self.netz.bestellungen), 3)
+
+    def test_testschluessel_verlaesst_keinen_oeffentlichen_oder_persistenten_kanal(self):
+        self.einrichten()
+        aid = self.order()
+        selbst = self.netz
+        with mock.patch.object(selbst, 'guthaben', side_effect=OSError(TESTWERT)):
+            self.assertNotIn(TESTWERT, json.dumps(self.c.api({'aktion': 'guthaben'})))
+        self.c._schritt()
+        self.laden(aid)
+        self.assertNotIn(TESTWERT, json.dumps(self.c.api()))
+        self.assertNotIn(TESTWERT, json.dumps(self.c.api(aid=aid)))
+        self.assertNotIn(TESTWERT, '\n'.join(self.log))
+        self.sperre_schliessen()
+        for p in [*self.daten.iterdir(), *self.wurzel.glob('*.json')]:
+            self.assertNotIn(TESTWERT.encode(), p.read_bytes(), p.name)
+
+
+class PngTest(unittest.TestCase):
+    def test_neukodierung_entfernt_studio_metadaten_und_erhaelt_filternutzdaten(self):
+        strom = b''.join(bytes([typ, 11, 12, 13]) for typ in range(5))
+        geheim = b'Prompt\x00Workflow und C:\\Studio'
+        bild = png(hoehe=5, strom=strom, vorher=[(b'tEXt', geheim), (b'iTXt', geheim), (b'zTXt', geheim), (b'eXIf', geheim)])
+        ergebnis = cloud.png_bereinigen(bild)
+        teile = dict(bloecke(ergebnis))
+        self.assertEqual(list(teile), [b'IHDR', b'IDAT', b'IEND'])
+        self.assertEqual(zlib.decompress(teile[b'IDAT']), strom)
+        self.assertNotIn(geheim, ergebnis)
+
+    def test_trns_verlustfrei_mit_filtern(self):
+        strom = b'\x01\x01\x02\x03\x09\x12\x1b\x02\x09\x12\x1b\xf7\xee\xe5'
+        result = dict(bloecke(cloud.png_bereinigen(png(breite=2, hoehe=2, strom=strom,
+                                                       vorher=[(b'tRNS', struct.pack('>3H', 1, 2, 3))]))))
+        self.assertEqual(result[b'IHDR'][9], 6)
+        self.assertEqual(zlib.decompress(result[b'IDAT']),
+                         b'\x00\x01\x02\x03\x00\x0a\x14\x1e\xff\x00\x0a\x14\x1e\xff\x01\x02\x03\x00')
+        self.assertNotIn(b'tRNS', result)
+
+    def test_png_ungueltige_bloecke_und_streams(self):
+        gepackt = zlib.compress(b'\x00\x01\x02\x03')
+        for datei in (png() + b'angehaengt', png()[:-1], png(strom=b'\0\1'), png(strom=b'\0\1\2\3\4'),
+                      png(strom=b'\5\1\2\3'), png(gepackt=gepackt[:-1]), png(gepackt=gepackt + b'x'),
+                      png(tiefe=16), png(farbtyp=3), png(interlace=1), png(breite=4097), png(hoehe=4097),
+                      png(vorher=[(b'tRNS', b'x')]), png(vorher=[(b'tRNS', struct.pack('>3H', 256, 2, 3))]),
+                      png(nachher=[(b'tRNS', b'\0' * 6)]), png(vorher=[(b'acTL', b'\0' * 8)]),
+                      png(vorher=[(b'IDAT', b''), (b'tEXt', b'zwischen IDAT')])):
+            with self.subTest(datei=datei[:60]), self.assertRaises(cloud.CloudFehler):
+                cloud.png_bereinigen(datei)
+
+
+class NetzTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.env = Path(tmp.name) / 'nur-test.env'
+        self.env.write_text(f'EXPORT=unwichtig\nKIE_API_KEY="{TESTWERT}" # Kommentar\n', encoding='utf-8-sig')
+        self.kie = cloud.Kie(dict(CFG, url='https://test-api.example',
+                                  upload_url='https://test-upload.example/upload',
+                                  ergebnis_hosts=['test-bilder.example'], schluessel_datei=str(self.env)))
+
+    def test_schluesselleser_syntax_und_keine_mehrzeiligen_oder_fremden_variablen(self):
+        for zeile in (TESTWERT, f"'{TESTWERT}'", f'"{TESTWERT}"'):
+            self.env.write_text(f'\n# Kommentar\nexport KIE_API_KEY={zeile} # Test\n', encoding='utf-8-sig')
+            self.assertEqual(self.kie.schluessel(), TESTWERT)
+        for zeile in ('export OTHER=' + TESTWERT, 'KIE_API_KEY="erste\nzweite"', 'KIE_API_KEY="zwei worte"',
+                      '# KIE_API_KEY=' + TESTWERT, 'KIE_API_KEY=', 'KIE_API_KEY: ' + TESTWERT):
+            self.env.write_text(zeile, encoding='utf-8')
+            self.assertIsNone(self.kie.schluessel())
+
+    def test_http_nachbau_redirect_schluessel_und_bestaetigte_anbieterform(self):
+        anfragen = []
+        antworten = [
+            (302, {'Location': 'https://weiterleitung.example/unerlaubt'}, {'code': 200}),
+            (200, {}, {'code': 200, 'data': {'taskId': 'aufgabe-1'}}),
+            (200, {}, {'code': 200, 'data': {'taskId': 'aufgabe-1', 'state': 'success', 'creditsConsumed': 7.74,
+                                            'model': FEST, 'resultJson': json.dumps({'resultUrls': [URL]})}}),
+            (200, {}, {'code': 200, 'data': {'taskId': TESTWERT}}),
+            (503, {}, {'code': 429, 'data': None, 'msg': TESTWERT}),
+            (429, {}, {'code': 429, 'data': None, 'msg': 'Rate limit'}),
+            (422, {}, {'code': 422, 'data': None, 'msg': 'Parameter'}),
+            (200, {}, {'code': 200, 'data': {'taskId': 'aufgabe-1', 'state': 'success', 'model': FEST,
+                                            'resultJson': json.dumps({'resultUrls': [URL + TESTWERT]})}}),
+        ]
+
+        class Nachbau(BaseHTTPRequestHandler):
+            def do_POST(self):
+                anfragen.append((self.path, self.headers.get('Authorization'), self.rfile.read(
+                    int(self.headers.get('Content-Length', 0)))))
+                status, kopf, daten = antworten.pop(0)
+                self.send_response(status)
+                for k, v in kopf.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(json.dumps(daten).encode())
+
+            do_GET = do_POST
+
+            def log_message(self, *_):
+                pass
+
+        with dienst.Server(('127.0.0.1', 0), Nachbau) as lokal:
+            faden = threading.Thread(target=lokal.serve_forever, kwargs={'poll_interval': .02}, daemon=True)
+            faden.start()
+
+            class NachbauHttps(urllib.request.HTTPSHandler):
+                def https_open(self, request):
+                    # Der Test prüft die echten urllib-Handler. Jede Verbindung geht zum lokalen Nachbau.
+                    return self.do_open(lambda _host, **kw: HTTPConnection(*lokal.server_address, **kw), request)
+
+            self.kie.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), cloud.KeineWeiterleitung(), NachbauHttps())
+            try:
+                with self.assertRaises(cloud.CloudFehler):
+                    self.kie.bestellen(FEST, {'prompt': 'Testbild'}, TESTWERT)
+                self.assertEqual(len(anfragen), 1)
+                self.assertEqual(anfragen[0][1], f'Bearer {TESTWERT}')
+                self.assertEqual(json.loads(anfragen[0][2]), {'model': FEST, 'input': {'prompt': 'Testbild'}})
+                self.assertEqual(self.kie.bestellen(FEST, {}, TESTWERT), ('aufgabe-1', None))
+                self.assertEqual(self.kie.stand('aufgabe-1'), ('success', cloud._credits(7.74), FEST, URL))
+                for _ in range(2):
+                    with self.assertRaises(cloud.CloudFehler):
+                        self.kie.bestellen(FEST, {}, TESTWERT)
+                self.assertEqual(self.kie.bestellen(FEST, {}, TESTWERT), (429, None))
+                self.assertEqual(self.kie.bestellen(FEST, {}, TESTWERT), (422, None))
+                self.assertIsNone(self.kie.stand('aufgabe-1')[3])
+                with self.assertRaises(cloud.CloudFehler):
+                    self.kie._anfrage('https://fremd.example/api', schluessel=TESTWERT)
+                with self.assertRaises(cloud.CloudFehler):
+                    self.kie._anfrage('http://test-api.example/api', schluessel=TESTWERT)
+            finally:
+                lokal.shutdown()
+                faden.join(timeout=3)
+        self.assertEqual(len(anfragen), 8)
+        self.assertEqual(anfragen[2][0], '/api/v1/jobs/recordInfo?taskId=aufgabe-1')
+
+    def test_recordinfo_unterscheidet_schluessel_auftragsnummer_und_netz(self):
+        inhalt = {'code': 200, 'data': {'taskId': 'aufgabe'}}
+        prueffaelle = [
+            (401, {}, 'schluessel_abgelehnt'), (200, {'code': 401}, 'schluessel_abgelehnt'),
+            (400, {}, 'aufgabe'), (404, {}, 'aufgabe'), (422, {}, 'aufgabe'),
+            (200, {'code': 422}, 'aufgabe'), (200, {'code': 200}, 'aufgabe'),
+            (200, inhalt, 'aufgabe'), (503, {}, 'netz'),
+        ]
+        for status, d, erwartet in prueffaelle:
+            with self.subTest(status=status, d=d), mock.patch.object(self.kie, '_api', return_value=(status, d)):
+                with self.assertRaises(cloud.CloudFehler) as fehler:
+                    self.kie.stand('angefragt')
+                self.assertEqual(fehler.exception.code, erwartet)
+        with mock.patch.object(self.kie, '_api', side_effect=TimeoutError(TESTWERT)):
+            with self.assertRaises(cloud.CloudFehler) as fehler:
+                self.kie.stand('angefragt')
+            self.assertEqual(fehler.exception.code, 'netz')
+            self.assertNotIn(TESTWERT, str(fehler.exception))
+
+    def test_api_erhaelt_genau_einen_v1_basispfad(self):
+        for suffix in ('', '/', '/api/v1', '/api/v1/'):
+            with self.subTest(suffix=suffix), mock.patch.object(self.kie, '_anfrage') as anfrage:
+                self.kie.cfg['url'] = 'https://test-api.example' + suffix
+                self.kie._api('jobs/recordInfo')
+                self.assertEqual(anfrage.call_args.args[0], 'https://test-api.example/api/v1/jobs/recordInfo')
+
+    def test_upload_sendet_filename_und_akzeptiert_beide_url_felder(self):
+        for feld in ('fileUrl', 'downloadUrl'):
+            with self.subTest(feld=feld), mock.patch.object(
+                    self.kie, '_anfrage', return_value=(200, {'code': 200, 'data': {feld: URL}})) as anfrage:
+                self.assertEqual(self.kie.hochladen(png(), 2), URL)
+                _, daten, typ = anfrage.call_args.args
+                grenze = typ.split('boundary=')[1].encode()
+                self.assertIn(b'--' + grenze + b'\r\nContent-Disposition: form-data; name="fileName"\r\n'
+                              b'\r\nvorlage-2.png\r\n', daten)
+                self.assertIn(b'name="file"; filename="vorlage-2.png"', daten)
+                self.assertIn(png(), daten)
+
+    @staticmethod
+    def dns(*ips):
+        return [(socket.AF_INET6 if ':' in ip else socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '',
+                 (ip, 443, 0, 0) if ':' in ip else (ip, 443)) for ip in ips]
+
+    @staticmethod
+    def ergebnis(status=200, daten=b'', *, location=None, length=None):
+        r = BytesIO(daten)
+        r.status = status
+        r.length = length
+        r.getheader = lambda name: location if name == 'Location' else None
+        return r
+
+    def test_ergebnis_prueft_alle_ips_vor_verbindung_und_jeden_sprung(self):
+        for ip in ('127.0.0.1', '192.168.3.2', '169.254.169.254', '0.0.0.0', '224.0.0.1', '::1',
+                   '::ffff:10.1.1.1', '100.64.10.1'):
+            with self.subTest(ip=ip), mock.patch.object(cloud.socket, 'getaddrinfo', return_value=self.dns('8.8.8.8', ip)), \
+                    mock.patch.object(cloud, '_ErgebnisVerbindung') as verbindung:
+                with self.assertRaises(cloud.CloudFehler):
+                    self.kie.laden(URL, BytesIO(), False)
+                verbindung.assert_not_called()
+        for ziel in ('http://test-bilder.example/weiter', 'https://fremd.example/weiter'):
+            with mock.patch.object(cloud.socket, 'getaddrinfo', return_value=self.dns('8.8.8.8')) as aufloesen, \
+                    mock.patch.object(cloud, '_ErgebnisVerbindung') as verbindung:
+                verbindung.return_value.getresponse.return_value = self.ergebnis(302, location=ziel)
+                with self.assertRaises(cloud.CloudFehler):
+                    self.kie.laden(URL, BytesIO(), False)
+                verbindung.assert_called_once()
+                aufloesen.assert_called_once()
+        with mock.patch.object(cloud.socket, 'getaddrinfo', side_effect=[self.dns('8.8.8.8'), self.dns('10.0.0.1')]), \
+                mock.patch.object(cloud, '_ErgebnisVerbindung') as verbindung:
+            verbindung.return_value.getresponse.return_value = self.ergebnis(307, location='/weiter')
+            with self.assertRaises(cloud.CloudFehler):
+                self.kie.laden(URL, BytesIO(), False)
+            verbindung.assert_called_once()
+
+    def test_ergebnis_maximal_drei_spruenge_ohne_authorisierung(self):
+        with mock.patch.object(cloud.socket, 'getaddrinfo', return_value=self.dns('8.8.8.8')), \
+                mock.patch.object(cloud, '_ErgebnisVerbindung') as verbindung:
+            verbindung.return_value.getresponse.side_effect = [
+                self.ergebnis(302, location=f'/datei/{i}') for i in range(4)]
+            with self.assertRaises(cloud.CloudFehler):
+                self.kie.laden(URL, BytesIO(), False)
+            self.assertEqual(verbindung.call_count, 4)
+            self.assertEqual(verbindung.return_value.request.call_args_list, [
+                mock.call('GET', '/datei'), *(mock.call('GET', f'/datei/{i}') for i in range(3))])
+
+    def test_ergebnis_grenzen_magic_bytes_und_ausgewaehlte_ip(self):
+        with mock.patch.object(cloud.socket, 'getaddrinfo', return_value=self.dns('8.8.8.8')), \
+                mock.patch.object(cloud, '_ErgebnisVerbindung') as verbindung:
+            for daten, video, endung in ((png(), False, '.png'), (b'\xff\xd8\xffrest', False, '.jpg'),
+                                       (b'RIFF1234WEBPdata', False, '.webp'), (b'1234ftypmp42', True, '.mp4'),
+                                       (b'1234ftypqt  ', True, '.mov')):
+                out = BytesIO()
+                verbindung.return_value.getresponse.return_value = self.ergebnis(daten=daten, length=len(daten))
+                self.assertEqual(self.kie.laden(URL, out, video), (endung, hashlib.sha256(daten).hexdigest()))
+                self.assertEqual(out.getvalue(), daten)
+            for r, video in ((self.ergebnis(daten=b'<html>'), False), (self.ergebnis(daten=png()), True),
+                             (self.ergebnis(length=80 * cloud.MB + 1), False),
+                             (self.ergebnis(length=600 * cloud.MB + 1), True),
+                             (self.ergebnis(daten=png(), length=len(png()) + 1), False)):
+                verbindung.return_value.getresponse.return_value = r
+                with self.assertRaises(cloud.CloudFehler):
+                    self.kie.laden(URL, BytesIO(), video)
+            daten = png() + b'x' * cloud.MB
+            self.kie.cfg['ergebnis_max_mb'] = {'bild': 1, 'video': 600}
+            verbindung.return_value.getresponse.return_value = self.ergebnis(daten=daten)
+            with self.assertRaises(cloud.CloudFehler):
+                self.kie.laden(URL, BytesIO(), False)
+        verbindung = cloud._ErgebnisVerbindung('test-bilder.example', self.dns('8.8.8.8'))
+        with mock.patch.object(cloud.socket, 'socket') as sock, mock.patch.object(cloud.socket, 'getaddrinfo') as dns:
+            self.assertIs(verbindung._create_connection(('test-bilder.example', 443)), sock.return_value)
+            sock.return_value.connect.assert_called_once_with(('8.8.8.8', 443))
+            dns.assert_not_called()
+
+
+class WindowsDatei(unittest.TestCase):
+    def test_file_rename_info_layout_auf_64_bit_windows(self):
+        self.assertEqual(ctypes.sizeof(ctypes.c_void_p), 8)
+        struktur = cloud._DateiRenameInfo
+        self.assertEqual([struktur.ReplaceIfExists.offset, struktur.RootDirectory.offset,
+                          struktur.FileNameLength.offset, struktur.FileName.offset], [0, 8, 16, 20])
+        ziel = 'Neuer Stamm 🎥.json'
+        utf16 = ziel.encode('utf-16-le')
+        puffer = cloud._rename_puffer(ziel, root_handle=0x1234)
+        self.assertEqual(bytes(puffer)[:8], b'\0' * 8)
+        self.assertEqual(struct.unpack_from('<Q', puffer, 8)[0], 0x1234)
+        self.assertEqual(struct.unpack_from('<I', puffer, 16)[0], len(utf16))
+        self.assertEqual(bytes(puffer)[20:20 + len(utf16)], utf16)
+        self.assertEqual(bytes(puffer)[20 + len(utf16):], b'\0\0')
+        with self.assertRaises(cloud.CloudFehler):
+            cloud._rename_puffer('C:\\Studio\\' + ziel, root_handle=0x1234)
+
+
+class WerkstattRoute(unittest.TestCase):
+    def test_zweitstart_belegt_port_vor_werkstatt_und_fehler_gibt_port_frei(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            datei = Path(tmp, 'config.json')
+            with dienst.Server(('127.0.0.1', 0), server.Anfrage) as bereits:
+                port = bereits.server_address[1]
+                datei.write_text(json.dumps({'port': port}), encoding='utf-8')
+                with mock.patch.object(server, 'APP_ORDNER', tmp), mock.patch.object(server, 'Werkstatt') as aufbau:
+                    with self.assertRaises(OSError):
+                        server.main()
+                    aufbau.assert_not_called()
+            with mock.patch.object(server, 'APP_ORDNER', tmp), \
+                    mock.patch.object(server, 'Werkstatt', side_effect=ValueError('Aufbaufehler')):
+                with self.assertRaisesRegex(ValueError, 'Aufbaufehler'):
+                    server.main()
+            with dienst.Server(('127.0.0.1', port), server.Anfrage):
+                pass
+
+    def test_route_schutz_und_koerpergrenze_vor_lesen(self):
+        anfrage = server.Anfrage.__new__(server.Anfrage)
+        anfrage.path = '/api/studio/cloud'
+        anfrage.server = mock.Mock(server_address=('127.0.0.1', 12345))
+        anfrage._senden = mock.Mock()
+        anfrage._json_lesen = mock.Mock(return_value={'aktion': 'einrichten'})
+        anfrage.werkstatt = mock.Mock()
+        anfrage.werkstatt.studio.cloud_aktion.return_value = (200, {'ok': True})
+        richtig = {'Host': '127.0.0.1:12345', 'Origin': 'http://127.0.0.1:12345',
+                   'X-Werkstatt': '1', 'Content-Length': '20'}
+        for kopf, code in ((dict(richtig, Origin='https://fremd.example'), 403),
+                           ({k: v for k, v in richtig.items() if k != 'X-Werkstatt'}, 403),
+                           (dict(richtig, **{'Content-Length': '65537'}), 413)):
+            anfrage.headers = kopf
+            anfrage.do_POST()
+            self.assertEqual(anfrage._senden.call_args.args[0], code)
+            anfrage._json_lesen.assert_not_called()
+        anfrage.headers = richtig
+        anfrage.do_POST()
+        anfrage._json_lesen.assert_called_once_with(65536)
+        anfrage.werkstatt.studio.cloud_aktion.assert_called_once_with({'aktion': 'einrichten'})
+        anfrage.path = '/api/studio/cloud?id=test'
+        anfrage.do_GET()
+        anfrage.werkstatt.studio.cloud_aktion.assert_called_with(aid='test')
+
+    def test_browser_strg_enter_und_angebot_verfall_ohne_bezahlte_nebenwirkung(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node fehlt')
+        datei = Path(studio.__file__).with_name('web') / 'studio.js'
+        code = r'''
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const grenze = src.indexOf("document.addEventListener('keydown'");
+assert.equal(grenze + 'document.'.length, src.indexOf("addEventListener('keydown'"));
+const felder = new Map();
+const elem = (name) => {
+  if (!felder.has(name)) felder.set(name, { value: '', hidden: false, disabled: false, replaceChildren() {} });
+  return felder.get(name);
+};
+const kontext = { $: elem, h: () => ({}), clearTimeout() {}, setTimeout() {}, console, assert };
+vm.createContext(kontext);
+vm.runInContext(src.slice(0, grenze) + `
+const calls = [];
+const antwort = {
+  id: 'eins', modell: 'Nano Banana Pro', anzahl: 1, preis_art: 'fest', reservier_betrag: 18,
+  schaetzung_betrag: 18, vorlagen: [], usd_je_credit: .005, ablauf: Date.now() / 1000 + 300,
+};
+let warte;
+function api(pfad, daten) {
+  calls.push([pfad, daten]);
+  return daten.aktion === 'angebot'
+    ? new Promise((resolve) => { warte = resolve; })
+    : Promise.resolve({ auftraege: ['a'] });
+}
+async function stAktualisieren() {}
+stMelden = () => {};
+const ctrlEnter = () => studioTastenkurz({
+  key: 'Enter', ctrlKey: true,
+  target: { closest: (sel) => sel === '#st-cloud-angebot' ? {} : null },
+  preventDefault: () => calls.push(['preventDefault']),
+});
+(async () => {
+  assert.equal(ST.cloudModell, '');
+  ST.cloudModell = 'nano';
+  ST.stand = { einstellungen: { cloud_verfuegbar: true,
+    cloud_modelle: [{ id: 'nano', sichtbar: true, arten: ['bild'] }] } };
+  $('#st-prompt').value = 'Testbild';
+  erstellenKnopf();
+  assert.equal($('#st-erstellen').disabled, false);
+  const erster = ctrlEnter();
+  warte(antwort);
+  await erster;
+  assert.equal(calls[0][0], 'preventDefault');
+  assert.equal(calls[1][1].aktion, 'angebot');
+  assert.equal($('#st-cloud-bestellen').textContent, 'Für 18 Credits bestellen (Schätzpreis)');
+  cloudAngebotVerwerfen();
+  assert.equal($('#st-cloud-bestellen').hidden, true);
+  assert.match($('#st-cloud-angebot-text').textContent, /verfallen/);
+  const zweiter = erstellen();
+  cloudAngebotVerwerfen();
+  warte(antwort);
+  await zweiter;
+  assert.equal(ST.cloudAngebot, null);
+  const dritter = erstellen();
+  warte({ ...antwort, preis_art: 'bis_zu', reservier_betrag: 20 });
+  await dritter;
+  assert.equal($('#st-cloud-bestellen').textContent,
+    'Bestellen · 20 Credits reserviert (tatsächliche Kosten können höher liegen)');
+  assert.equal(calls.filter(([, d]) => d?.aktion === 'bestellen').length, 0);
+  await cloudBestellen();
+  assert.equal(calls.filter(([, d]) => d?.aktion === 'bestellen').length, 1);
+})().catch((err) => { console.error(err); failed(); });
+`, Object.assign(kontext, { failed: () => { process.exitCode = 1; } }));
+'''
+        r = subprocess.run([node, '-e', code, str(datei)], capture_output=True, encoding='utf-8')
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_browser_bestellung_erneut_pruefen_sendet_nur_angebot_stand(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node fehlt')
+        datei = Path(studio.__file__).with_name('web') / 'studio.js'
+        code = r'''
+const assert = require('node:assert/strict');
+const src = require('node:fs').readFileSync(process.argv[1], 'utf8');
+const vm = require('node:vm');
+const felder = new Map();
+const elem = (name) => {
+  if (!felder.has(name)) felder.set(name, { value: '', replaceChildren() {} });
+  return felder.get(name);
+};
+const kontext = { $: elem, h: () => ({}), clearTimeout() {}, assert, console, failed: () => { process.exitCode = 1; } };
+vm.runInNewContext(src.slice(0, src.indexOf("document.addEventListener('keydown'")) + `
+const calls = [];
+const meldungen = [];
+let res;
+let aktualisiert = 0;
+const offline = Object.assign(new Error('offline'), { netzfehler: true });
+const belegt = Object.assign(new Error('belegt'), { status: 503 });
+const keinKauf = { bestellt: false, gueltig: true };
+function api(pfad, daten) {
+  calls.push([pfad, daten.aktion, daten.angebot_id]);
+  return res instanceof Error ? Promise.reject(res) : Promise.resolve(res);
+}
+async function stAktualisieren() { aktualisiert++; }
+stMelden = (text) => meldungen.push(text);
+ST.cloudModell = 'nano';
+ST.stand = { einstellungen: { cloud_verfuegbar: true,
+  cloud_modelle: [{ id: 'nano', sichtbar: true, arten: ['bild'] }] } };
+function angebot(id) {
+  $('#st-prompt').value = 'Testbild';
+  return { id, ablauf: Date.now() / 1000 + 300, form: JSON.stringify(cloudFormDaten()), vorlagen: [],
+    preis_art: 'fest', reservier_betrag: 18, usd_je_credit: .005 };
+}
+(async () => {
+  ST.cloudAngebot = angebot('eins');
+  res = offline;
+  await cloudBestellen();
+  assert.equal(ST.cloudBestellungOffen, 'eins');
+  assert.equal($('#st-cloud-bestellen').textContent, 'Bestellung erneut prüfen');
+  $('#st-prompt').value = 'Geändert nach Netzfehler';
+  res = belegt;
+  await cloudBestellen();
+  assert.equal(ST.cloudBestellungOffen, 'eins');
+  res = keinKauf;
+  await cloudBestellen();
+  assert.equal(ST.cloudBestellungOffen, null);
+  assert.equal(ST.cloudAngebot, null);
+  assert.equal($('#st-cloud-bestellen').hidden, true);
+  assert.equal(meldungen.at(-1), 'Es wurde kein Auftrag angelegt. Bitte ein neues Angebot holen.');
+  assert.equal(calls.map(([, aktion]) => aktion).join(','), 'bestellen,angebot_stand,angebot_stand');
+
+  ST.cloudAngebot = angebot('zwei');
+  res = offline;
+  await cloudBestellen();
+  const vorDoppelklick = calls.length;
+  res = { bestellt: false, auftraege: [], gueltig: true };
+  await cloudBestellen();  // Die Antwort kommt vor dem zweiten Klick.
+  await cloudBestellen();
+  assert.equal(ST.cloudBestellungOffen, null);
+  assert.equal(ST.cloudAngebot, null);
+  assert.equal($('#st-cloud-bestellen').hidden, true);
+  assert.equal(meldungen.at(-1), 'Es wurde kein Auftrag angelegt. Bitte ein neues Angebot holen.');
+  assert.equal(calls.slice(vorDoppelklick).map(([, aktion]) => aktion).join(','), 'angebot_stand');
+  assert.equal(aktualisiert, 0);
+
+  ST.cloudAngebot = angebot('drei');
+  res = offline;
+  await cloudBestellen();
+  res = { bestellt: true, auftraege: ['a'], gueltig: false };
+  await cloudBestellen();
+  assert.equal(calls.at(-1)[1], 'angebot_stand');
+  assert.equal(ST.cloudBestellungOffen, null);
+  assert.equal(ST.cloudAngebot, null);
+  assert.equal(aktualisiert, 1);
+
+  ST.cloudAngebot = { ...angebot('vier'), ablauf: Date.now() / 1000 - 1 };
+  ST.cloudBestellungOffen = 'vier';
+  res = keinKauf;
+  await cloudBestellen();
+  assert.equal(calls.at(-1)[1], 'angebot_stand');
+  assert.equal(ST.cloudAngebot, null);
+})().catch((err) => { console.error(err); failed(); });
+`, kontext);
+'''
+        r = subprocess.run([node, '-e', code, str(datei)], capture_output=True, encoding='utf-8')
+        self.assertEqual(r.returncode, 0, r.stderr)
