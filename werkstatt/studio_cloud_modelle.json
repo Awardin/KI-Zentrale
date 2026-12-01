@@ -1,9 +1,9 @@
 [
   {
     "id": "nano-banana-pro",
-    "revision": 1,
+    "revision": 2,
     "name": "Nano Banana Pro",
-    "arten": {"bild": "nano-banana-pro"},
+    "arten": {"bild": "nano-banana-pro", "bearbeiten": "nano-banana-pro"},
     "buchung_ab": "abschluss",
     "frist_sekunden": 1500,
     "prompt_feld": "prompt",
@@ -12,8 +12,9 @@
       "quadrat": "1:1", "hoch45": "4:5", "hoch916": "9:16", "quer169": "16:9",
       "quer32": "3:2", "quer43": "4:3", "video169": "16:9", "video916": "9:16"
     },
-    "max_vorlagen": 0,
-    "anzahl_max": 1,
+    "vorlagen_feld": "image_input",
+    "max_vorlagen": 8,
+    "anzahl_max": 4,
     "feste_felder": {"output_format": "png"},
     "stufen": {
       "2k": {
@@ -22,15 +23,75 @@
         "preis_art": "fest",
         "preis_credits": 18.0,
         "preis_stand": "2026-11-29",
-        "geprueft": {"datum": "2026-11-29", "task_id": "217c29fb2a5ebeb318bae215eecafda0"}
+        "geprueft": {"datum": "2026-11-29", "task_id": "67e2ab7fa9dd7f7163764df93da19891"}
       }
     }
   },
   {
     "id": "gpt-image-2-6",
-    "revision": 1,
+    "revision": 2,
     "name": "GPT Image 2.6",
-    "arten": {"bild": "gpt-image-2-6/sunburst-text-to-image"},
+    "arten": {
+      "bild": "gpt-image-2-6/sunburst-text-to-image",
+      "bearbeiten": "gpt-image-2-6/sunburst-image-to-image"
+    },
+    "buchung_ab": "abschluss",
+    "frist_sekunden": 1500,
+    "prompt_feld": "prompt",
+    "format_feld": "aspect_ratio",
+    "formate": {
+      "quadrat": "1:1", "hoch45": "4:5", "hoch916": "9:16", "quer169": "16:9",
+      "quer32": "3:2", "quer43": "4:3", "video169": "16:9", "video916": "9:16"
+    },
+    "vorlagen_feld": "input_urls",
+    "max_vorlagen": 8,
+    "anzahl_max": 4,
+    "feste_felder": {"output_format": "png"},
+    "stufen": {
+      "2k_high": {
+        "name": "2K High",
+        "felder": {"resolution": "2K", "quality": "high"},
+        "preis_art": "bis_zu",
+        "schaetzung_credits": 12.0,
+        "obergrenze_credits": 25.0,
+        "preis_stand": "2026-11-29",
+        "geprueft": {"datum": "2026-11-29", "task_id": "381d097fff07e8a81246509d5a7ba169"}
+      }
+    }
+  },
+  {
+    "id": "nano-banana-2-1",
+    "revision": 1,
+    "name": "Nano Banana 2.1",
+    "arten": {"bild": "nano-banana-2-1", "bearbeiten": "nano-banana-2-1"},
+    "buchung_ab": "abschluss",
+    "frist_sekunden": 1500,
+    "prompt_feld": "prompt",
+    "format_feld": "aspect_ratio",
+    "formate": {
+      "quadrat": "1:1", "hoch45": "4:5", "hoch916": "9:16", "quer169": "16:9",
+      "quer32": "3:2", "quer43": "4:3", "video169": "16:9", "video916": "9:16"
+    },
+    "vorlagen_feld": "image_input",
+    "max_vorlagen": 8,
+    "anzahl_max": 4,
+    "feste_felder": {},
+    "stufen": {
+      "2k": {
+        "name": "2K Standard",
+        "felder": {"resolution": "2K"},
+        "preis_art": "fest",
+        "preis_credits": 6.0,
+        "preis_stand": "2026-11-29",
+        "geprueft": {"datum": "2026-11-29", "task_id": "ad6df340122675074293274d101169f8"}
+      }
+    }
+  },
+  {
+    "id": "seedream-5-5",
+    "revision": 1,
+    "name": "Seedream 5.5",
+    "arten": {"bild": "seedream/5-5-text-to-image"},
     "buchung_ab": "abschluss",
     "frist_sekunden": 1500,
     "prompt_feld": "prompt",
@@ -40,17 +101,16 @@
       "quer32": "3:2", "quer43": "4:3", "video169": "16:9", "video916": "9:16"
     },
     "max_vorlagen": 0,
-    "anzahl_max": 1,
+    "anzahl_max": 4,
     "feste_felder": {"output_format": "png"},
     "stufen": {
-      "2k_high": {
-        "name": "2K High",
-        "felder": {"resolution": "2K", "quality": "high"},
-        "preis_art": "bis_zu",
-        "schaetzung_credits": 10.0,
-        "obergrenze_credits": 20.0,
+      "3k": {
+        "name": "3K Standard",
+        "felder": {"size": "3K"},
+        "preis_art": "fest",
+        "preis_credits": 14.2,
         "preis_stand": "2026-11-29",
-        "geprueft": {"datum": "2026-11-29", "task_id": "25e09fdcf61c489dac2f31e4e7f4e365"}
+        "geprueft": {"datum": "2026-11-29", "task_id": "e7bf681d07f224a516d3a91592dd9eb4"}
       }
     }
   }

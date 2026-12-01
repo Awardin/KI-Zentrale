@@ -1,10 +1,10 @@
-"""S3a mit SQLite, künstlichem Schlüssel und nachgebauten Anbieterantworten."""
+"""Studio Cloud mit SQLite, künstlichem Schlüssel und nachgebauten Anbieterantworten."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import ctypes
 from ctypes import wintypes as wt
 from datetime import datetime
-from http.client import HTTPConnection, RemoteDisconnected
+from http.client import HTTPConnection, IncompleteRead, RemoteDisconnected
 from http.server import BaseHTTPRequestHandler
 from io import BytesIO
 import hashlib
@@ -218,6 +218,8 @@ class CloudBestand(unittest.TestCase):
     def erweitertes_profil(self, **kw):
         profile = json.loads(PROFIL.read_text(encoding='utf-8'))
         profile[0].update(kw)
+        if profile[0].get('vorlagen_feld') is None:
+            profile[0].pop('vorlagen_feld', None)
         self.profile = self.root / 'profile.json'
         self.profile.write_text(json.dumps(profile), encoding='utf-8')
         self.neu_starten()
@@ -276,7 +278,7 @@ class CloudBestand(unittest.TestCase):
         d = json.loads(self.zeile(aid)['daten'])
         self.assertEqual(d['anbieter_text'], 'Ein Blatt im Licht\n\nLook: soft light.')
         self.assertEqual((d['prompt'], d['zusatz'], d['revision'], d['buchung_ab'], d['frist_sekunden']),
-                         ('Ein Blatt im Licht', 'Look: soft light.', 1, 'abschluss', 1500))
+                         ('Ein Blatt im Licht', 'Look: soft light.', 2, 'abschluss', 1500))
         self.neu_starten()
         self.c.modelle[FEST]['stufen']['2k']['felder']['resolution'] = 'geändert'
         self.assertTrue(self.c._schritt())
@@ -382,6 +384,141 @@ class CloudBestand(unittest.TestCase):
         self.assertEqual(len(self.netz.bestellungen), 1)
         self.assertEqual(self.zeile(aid)['task_id'], 'aufgabe-1')
 
+    def test_s3b_db_busy_nach_uploadfehler_wiederholt_nur_den_zustandswechsel(self):
+        self.einrichten()
+        (self.wurzel / 'Vorlage.png').write_bytes(png())
+        aid = self.order(art='bearbeiten', vorlagen=[dict(art='bibliothek', pfad='Vorlage.png')])
+        connect = sqlite3.connect
+        versuche = []
+
+        class BelegteVerbindung(sqlite3.Connection):
+            def execute(self, sql, *args):
+                if sql.startswith('UPDATE auftraege SET zustand=?, meldung=?, naechste=?'):
+                    versuche.append(args[0])
+                    if len(versuche) == 1:
+                        raise sqlite3.OperationalError('database is locked')
+                return super().execute(sql, *args)
+
+        with mock.patch.object(sqlite3, 'connect', side_effect=lambda *a, **kw: connect(
+                *a, **kw, factory=BelegteVerbindung)), \
+                mock.patch.object(cloud.time, 'sleep') as warten, \
+                mock.patch.object(self.netz, 'hochladen', side_effect=TimeoutError) as upload:
+            self.assertTrue(self.c._schritt())
+            upload.assert_called_once_with(png(), 1)
+            warten.assert_called_once_with(1)
+        self.assertEqual(versuche, [('wartet', 'netz', self.zeit + 30, aid, 'hochladen')] * 2)
+        a = self.zeile(aid)
+        self.assertEqual((a['zustand'], a['meldung'], a['naechste']), ('wartet', 'netz', self.zeit + 30))
+        self.assertEqual(self.buchung(aid), ('reserviert', 18, None))
+        self.assertFalse(self.netz.bestellungen)
+        self.assertFalse(self.c._schritt())
+        self.zeit += 30
+        self.assertTrue(self.c._schritt())
+        self.assertEqual(self.zeile(aid)['zustand'], 'laeuft')
+        self.assertEqual(len(self.netz.bestellungen), 1)
+
+    def test_s3b_db_busy_vor_upload_und_in_beiden_fehlerwegen(self):
+        self.einrichten()
+        (self.wurzel / 'Vorlage.png').write_bytes(png())
+        vs = [dict(art='bibliothek', pfad='Vorlage.png')]
+        connect = sqlite3.connect
+        for uploadfehler in (TimeoutError, RuntimeError):
+            with self.subTest(uploadfehler=uploadfehler):
+                aid = self.order(art='bearbeiten', vorlagen=vs)
+                versuche = []
+
+                class BelegteVerbindung(sqlite3.Connection):
+                    def execute(self, sql, *args):
+                        phase = None
+                        if sql == cloud.AUFTRAG + ' WHERE a.id=?':
+                            phase = 'vorabfrage'
+                        elif sql.startswith(('UPDATE auftraege SET zustand=?, meldung=?, naechste=?',
+                                             "UPDATE auftraege SET zustand='wartet', meldung='netz'")):
+                            phase = 'zuruecksetzen'
+                        if phase:
+                            versuche.append(phase)
+                            if versuche.count(phase) == 1:
+                                raise sqlite3.OperationalError('database is locked')
+                        return super().execute(sql, *args)
+
+                with mock.patch.object(sqlite3, 'connect', side_effect=lambda *a, **kw: connect(
+                        *a, **kw, factory=BelegteVerbindung)), \
+                        mock.patch.object(cloud.time, 'sleep') as warten, \
+                        mock.patch.object(self.netz, 'hochladen', side_effect=uploadfehler) as upload:
+                    self.assertTrue(self.c._schritt())
+                    upload.assert_called_once_with(png(), 1)
+                    self.assertEqual(warten.call_args_list, [mock.call(1)] * 2)
+                self.assertEqual(versuche, ['vorabfrage', 'vorabfrage', 'zuruecksetzen', 'zuruecksetzen'])
+                a = self.zeile(aid)
+                self.assertEqual((a['zustand'], a['meldung'], a['naechste']), ('wartet', 'netz', self.zeit + 30))
+                self.assertEqual(self.buchung(aid), ('reserviert', 18, None))
+                self.assertFalse(self.c._schritt())
+                bestellt = len(self.netz.bestellungen)
+                self.zeit += 30
+                self.assertTrue(self.c._schritt())
+                self.assertEqual(self.zeile(aid)['zustand'], 'laeuft')
+                self.assertEqual(len(self.netz.bestellungen), bestellt + 1)
+                self.laden(aid)
+
+    def test_s3b_dauerhafte_upload_ablehnung_beendet_auftrag_und_gibt_reserve_frei(self):
+        self.einrichten()
+        for name in ('Eins.png', 'Zwei.png'):
+            (self.wurzel / name).write_bytes(png())
+        vs = [dict(art='bibliothek', pfad=name) for name in ('Eins.png', 'Zwei.png')]
+        kie = cloud.Kie(self.cfg)
+        for code, meldung in [(401, 'schluessel_abgelehnt'), (402, 'guthaben'), (413, 'vorlage'), (422, 'parameter')]:
+            for status, d in [(code, {}), (200, {'code': code})]:
+                with self.subTest(status=status, d=d), \
+                        mock.patch.object(kie, '_anfrage', return_value=(status, d)) as anfrage, \
+                        mock.patch.object(self.netz, 'hochladen', side_effect=kie.hochladen):
+                    aid = self.order(art='bearbeiten', vorlagen=vs)
+                    self.assertTrue(self.c._schritt())
+                    a = self.zeile(aid)
+                    self.assertEqual((a['zustand'], a['meldung'], a['quelle']), ('fehler', meldung, 'frei'))
+                    self.assertEqual(self.buchung(aid), ('frei', 0, None))
+                    self.zeit += 31
+                    self.assertFalse(self.c._schritt())
+                    anfrage.assert_called_once()
+        self.assertFalse(self.netz.bestellungen)
+
+    def test_s3b_abgebrochener_http_fehlertext_laesst_upload_enden_und_bestellung_unklar(self):
+        self.einrichten()
+        (self.wurzel / 'Vorlage.png').write_bytes(png())
+        vs = [dict(art='bibliothek', pfad='Vorlage.png')]
+        kie = cloud.Kie(self.cfg)
+
+        def antwort(status, fehler):
+            inhalt = BytesIO()
+            inhalt.read = mock.Mock(side_effect=fehler)
+            return urllib.error.HTTPError(URL, status, 'Test', {}, inhalt)
+
+        for status, meldung, fehler in [
+                (401, 'schluessel_abgelehnt', IncompleteRead(b'')), (402, 'guthaben', TimeoutError()),
+                (413, 'vorlage', TimeoutError()), (422, 'parameter', IncompleteRead(b''))]:
+            with self.subTest(status=status), \
+                    mock.patch.object(kie.opener, 'open', side_effect=antwort(status, fehler)) as anfrage, \
+                    mock.patch.object(self.netz, 'hochladen', side_effect=kie.hochladen):
+                aid = self.order(art='bearbeiten', vorlagen=vs)
+                self.assertTrue(self.c._schritt())
+                a = self.zeile(aid)
+                self.assertEqual((a['zustand'], a['meldung'], a['quelle']), ('fehler', meldung, 'frei'))
+                self.assertEqual(self.buchung(aid), ('frei', 0, None))
+                self.zeit += 31
+                self.assertFalse(self.c._schritt())
+                anfrage.assert_called_once()
+        self.assertFalse(self.netz.bestellungen)
+
+        aid = self.order()
+        with mock.patch.object(kie.opener, 'open', side_effect=antwort(422, IncompleteRead(b''))) as anfrage, \
+                mock.patch.object(self.netz, 'bestellen', side_effect=kie.bestellen):
+            self.assertTrue(self.c._schritt())
+            a = self.zeile(aid)
+            self.assertEqual((a['zustand'], a['meldung'], a['task_id']), ('unklar', 'unklar', None))
+            self.assertEqual(self.buchung(aid), ('reserviert', 18, None))
+            self.zeit += 31
+            self.assertFalse(self.c._schritt())
+            anfrage.assert_called_once()
+
     def test_db_busy_speichert_kostenbeleg_vor_erneutem_recordinfo(self):
         for nachladen in (False, True):
             with self.subTest(nachladen=nachladen):
@@ -407,8 +544,8 @@ class CloudBestand(unittest.TestCase):
                 def recordinfo(kennung):
                     self.assertEqual(kennung, task)
                     if stand.call_count == 1:
-                        return 'success', cloud._credits(24), modell, URL if nachladen else None
-                    self.assertEqual(self.buchung(aid), ('berechnet', 24, 24))
+                        return 'success', cloud._credits(26), modell, URL if nachladen else None
+                    self.assertEqual(self.buchung(aid), ('berechnet', 26, 26))
                     self.assertTrue(self.c.stand()['modelle'][1]['gesperrt'])
                     return 'success', None, modell, URL + '-neu'
 
@@ -424,7 +561,7 @@ class CloudBestand(unittest.TestCase):
                     self.assertEqual(stand.call_args_list, [mock.call(task), mock.call(task)])
                 warten.assert_called_once_with(1)
                 self.assertEqual(self.zeile(aid)['zustand'], 'fertig')
-                self.assertEqual(self.buchung(aid), ('berechnet', 24, 24))
+                self.assertEqual(self.buchung(aid), ('berechnet', 26, 26))
                 self.assertFalse(self.c._defekt)
                 self.assertTrue(self.c.stand()['modelle'][1]['gesperrt'])
                 self.ok('entsperren', modell_id=VARIABEL)
@@ -473,15 +610,105 @@ class CloudBestand(unittest.TestCase):
         self.assertEqual(self.zeile(aid)['zustand'], 'unklar')
         self.assertEqual(self.netz.bestellungen, [])
 
-    def test_s3a_ein_bild_und_erweiterter_schaetzbetrag(self):
+    def test_s3b_anbieterprofile_fuer_bild_und_bearbeiten(self):
         self.einrichten()
-        self.nein('eingabe', 'angebot', modell_id=FEST, art='bild', prompt='Blatt', format='quadrat', anzahl=2)
-        self.erweitertes_profil(anzahl_max=2)
-        a = self.angebot(anzahl=2)
-        self.assertEqual((a['schaetzung_betrag'], a['reservier_betrag']), (36, 36))
-        ids = self.ok('bestellen', angebot_id=a['id'])['auftraege']
-        self.assertEqual(len(set(ids)), 2)
-        self.assertEqual(self.c.stand()['reserviert'], 36)
+        vorlagen = [dict(art='bibliothek', pfad='Vorlage.PNG')]
+        (self.wurzel / 'Vorlage.PNG').write_bytes(png())
+        erwartet = {
+            FEST: (FEST, FEST, 'image_input', {'output_format': 'png', 'resolution': '2K'}, 18, 18, 2),
+            VARIABEL: ('gpt-image-2-6/sunburst-text-to-image', 'gpt-image-2-6/sunburst-image-to-image',
+                       'input_urls', {'output_format': 'png', 'resolution': '2K', 'quality': 'high'}, 12, 25, 2),
+            'nano-banana-2-1': ('nano-banana-2-1', 'nano-banana-2-1', 'image_input', {'resolution': '2K'}, 6, 6, 1),
+            'seedream-5-5': ('seedream/5-5-text-to-image', None, None, {'output_format': 'png', 'size': '3K'}, 14.2, 14.2, 1),
+        }
+        modelle = {m['id']: m for m in self.c.einstellungen()['cloud_modelle']}
+        self.assertEqual(set(modelle), set(erwartet))
+        for mid, (textmodell, editmodell, feld, optionen, schaetzung, reserve, revision) in erwartet.items():
+            with self.subTest(modell=mid):
+                self.assertEqual(modelle[mid]['anzahl_max'], 4)
+                self.assertEqual(modelle[mid]['max_vorlagen'], 8 if editmodell else 0)
+                self.assertEqual(modelle[mid]['arten'], ['bild', 'bearbeiten'] if editmodell else ['bild'])
+                for art, modell in [('bild', textmodell), ('bearbeiten', editmodell)]:
+                    angaben = dict(modell_id=mid, art=art, prompt='Test', format='hoch45',
+                                   vorlagen=vorlagen if art == 'bearbeiten' else [])
+                    if not modell:
+                        self.nein('modell', 'angebot', **angaben)
+                        continue
+                    a = self.ok('angebot', **angaben)
+                    self.assertEqual((a['schaetzung_betrag'], a['reservier_betrag']), (schaetzung, reserve))
+                    aid, = self.ok('bestellen', angebot_id=a['id'])['auftraege']
+                    self.assertEqual(json.loads(self.zeile(aid)['daten'])['revision'], revision)
+                    self.assertTrue(self.c._schritt())
+                    eingabe = dict(optionen, prompt='Test', aspect_ratio='4:5')
+                    if art == 'bearbeiten':
+                        eingabe[feld] = ['https://upload.example/1']
+                    self.assertEqual(self.netz.bestellungen[-1][1:], (modell, eingabe))
+                    self.laden(aid, credits=schaetzung)
+                self.nein('eingabe', 'angebot', **dict(angaben, art='bild', vorlagen=[], anzahl=5))
+
+    def test_s3b_bestehende_datenbank_alte_angebote_werden_entwertet(self):
+        self.erweitertes_profil(revision=1, arten={'bild': FEST}, max_vorlagen=0, anzahl_max=1)
+        self.einrichten()
+        bestellt = self.angebot()['id']
+        aid, = self.ok('bestellen', angebot_id=bestellt)['auftraege']
+        alt = self.angebot()['id']
+        self.assertTrue(self.ok('angebot_stand', angebot_id=alt)['gueltig'])
+        self.profile = PROFIL
+        self.neu_starten()
+        with self.c._db() as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 1)
+        self.nein('profil', 'bestellen', angebot_id=alt)
+        self.assertEqual(self.ok('angebot_stand', angebot_id=alt), {'bestellt': False, 'auftraege': [], 'gueltig': False})
+        self.assertEqual(self.ok('angebot_stand', angebot_id=bestellt),
+                         {'bestellt': True, 'auftraege': [aid], 'gueltig': False})
+        self.assertEqual(self.buchung(aid), ('reserviert', 18, None))
+        self.assertEqual(self.angebot(anzahl=2)['reservier_betrag'], 36)
+
+    def test_s3b_angebot_stand_beruecksichtigt_cloud_sperre_schluessel_und_stufe(self):
+        self.einrichten()
+        a = self.angebot()['id']
+        pruefen = lambda: self.ok('angebot_stand', angebot_id=a)
+        ungueltig = {'bestellt': False, 'auftraege': [], 'gueltig': False}
+        self.assertTrue(pruefen()['gueltig'])
+        self.ok('einstellungen', aktiv=False)
+        self.assertEqual(pruefen(), ungueltig)
+        self.ok('einstellungen', aktiv=True)
+        with mock.patch.object(self.netz, 'schluessel', return_value=None):
+            self.assertEqual(pruefen(), ungueltig)
+        # Auch eine gesperrte Modellzeile bei für sich gültigem Angebotsdatensatz genügt.
+        with self.c._db(True) as db:
+            db.execute('INSERT INTO modelle_status (id, gesperrt) VALUES (?,1)', (FEST,))
+        self.assertEqual(pruefen(), ungueltig)
+        self.ok('entsperren', modell_id=FEST)
+        self.assertTrue(pruefen()['gueltig'])
+        self.c.modelle[FEST]['stufen'].clear()
+        self.assertEqual(pruefen(), ungueltig)
+        self.c.modelle.pop(FEST)
+        self.assertEqual(pruefen(), ungueltig)
+        self.assertFalse(self.netz.bestellungen)
+
+    def test_vorlagen_pruefen_loest_windows_schreibweise_auf_und_trennt_scharfes_s(self):
+        praxis = self.wurzel / 'Praxis'
+        praxis.mkdir()
+        masse = praxis / 'Masse.png'
+        masze = praxis / 'Maße.png'
+        masse.write_bytes(png())
+        masze.write_bytes(png())
+        res = self.ok('vorlagen_pruefen', pfade=['praxis/masse.PNG', 'praxis\\maße.PNG', '_gesicht/a.png', '../a.png'])
+        self.assertEqual(res['pfade'], {
+            'praxis/masse.PNG': 'Praxis/Masse.png',
+            'praxis\\maße.PNG': 'Praxis/Maße.png',
+            '_gesicht/a.png': None,
+            '../a.png': None,
+        })
+        masze.unlink()
+        res_fehlt = self.ok('vorlagen_pruefen', pfade=['Praxis/Maße.png', 'praxis/masse.png'])
+        self.assertEqual(res_fehlt['pfade'], {
+            'Praxis/Maße.png': None,
+            'praxis/masse.png': 'Praxis/Masse.png',
+        })
+        code, _ = self.c.api({'aktion': 'vorlagen_pruefen', 'pfade': []})
+        self.assertEqual(code, 400)
 
     def test_monatsgrenze_race_zwei_angebote_zu_36(self):
         self.erweitertes_profil(anzahl_max=2)
@@ -519,7 +746,7 @@ class CloudBestand(unittest.TestCase):
         s = self.c.stand()
         self.assertEqual((s['grenze_monat'], s['grenze_auftrag']), (19, 19))
         if code == 200:
-            self.assertEqual(s['reserviert'], 20)
+            self.assertEqual(s['reserviert'], 25)
         else:
             self.assertEqual((antwort['code'], s['reserviert']), ('grenze_auftrag', 0))
 
@@ -539,7 +766,7 @@ class CloudBestand(unittest.TestCase):
         self.einrichten()
         alt = self.order(VARIABEL)
         self.zeit += 601
-        self.ok('einstellungen', grenze_monat=20)
+        self.ok('einstellungen', grenze_monat=25)
         neu = self.order(VARIABEL)
         self.assertTrue(self.c._schritt())
         self.assertEqual(self.zeile(alt)['zustand'], 'angehalten')
@@ -547,7 +774,7 @@ class CloudBestand(unittest.TestCase):
         self.assertEqual(self.zeile(neu)['monat'], '2026-12')
         self.assertFalse(self.netz.bestellungen)
         self.nein('grenze_monat', 'fortsetzen', id=alt)
-        self.ok('einstellungen', grenze_monat=40)
+        self.ok('einstellungen', grenze_monat=50)
         self.ok('fortsetzen', id=alt)
         self.assertTrue(self.c._schritt())
         self.assertTrue(self.c._schritt())
@@ -581,17 +808,17 @@ class CloudBestand(unittest.TestCase):
         self.einrichten()
         for betrag in (7.74, 1.45):
             aid = self.order(VARIABEL)
-            self.assertEqual(self.buchung(aid), ('reserviert', 20, None))
+            self.assertEqual(self.buchung(aid), ('reserviert', 25, None))
             self.c._schritt()
             task = self.zeile(aid)['task_id']
             self.netz.antworten[task] = ('processing', 0, None, None)
             self.zeit += 5
             self.c._schritt()
-            self.assertEqual(self.buchung(aid), ('reserviert', 20, None))
+            self.assertEqual(self.buchung(aid), ('reserviert', 25, None))
             self.zeit += 1500
             self.c._schritt()
             self.assertEqual(self.zeile(aid)['zustand'], 'offen')
-            self.assertEqual(self.buchung(aid), ('reserviert', 20, None))
+            self.assertEqual(self.buchung(aid), ('reserviert', 25, None))
             self.neu_starten()
             self.ok('stand_abfragen', id=aid)
             self.laden(aid, credits=betrag)
@@ -606,7 +833,7 @@ class CloudBestand(unittest.TestCase):
         with self.c._db(True) as db:
             db.execute("UPDATE auftraege SET zustand='hochladen' WHERE id=?", (angehalten,))
             db.execute("UPDATE auftraege SET naechste=? WHERE id=?", (self.zeit + 30, wartend))
-        self.laden(teuer, credits=20.01)
+        self.laden(teuer, credits=25.01)
         self.assertTrue(self.c.stand()['modelle'][1]['gesperrt'])
         self.assertEqual(self.zeile(angehalten)['zustand'], 'angehalten')
         self.assertEqual(self.zeile(wartend)['zustand'], 'angehalten')
@@ -641,7 +868,7 @@ class CloudBestand(unittest.TestCase):
             self.netz.annahme = mock.Mock(side_effect=TimeoutError(TESTWERT))
             self.c._schritt()
             self.assertEqual(self.zeile(aid)['zustand'], 'unklar')
-            self.assertEqual(self.buchung(aid), ('reserviert', 20, None))
+            self.assertEqual(self.buchung(aid), ('reserviert', 25, None))
             self.nein('zustand', 'freigeben', id=aid)
             self.nein('zustand', 'stornieren', id=aid)
             self.assertTrue(self.angebot(VARIABEL)['unklarer_vorgaenger'])
@@ -655,7 +882,7 @@ class CloudBestand(unittest.TestCase):
                 self.zeit += 5
             self.netz.antworten[name] = ('fail', meldung, abgleich, None)
             self.c._schritt()
-            self.assertEqual(self.buchung(aid), ('berechnet', zwischen or 20, zwischen or 0))
+            self.assertEqual(self.buchung(aid), ('berechnet', zwischen or 25, zwischen or 0))
             with self.c._db() as db:
                 self.assertEqual(db.execute('SELECT COUNT(*) FROM buchungen WHERE auftrag_id=?', (aid,)).fetchone()[0], 1)
             self.ok('entsperren', modell_id=VARIABEL)
@@ -671,7 +898,7 @@ class CloudBestand(unittest.TestCase):
         self.netz.antworten[task] = ('processing', cloud._credits(3), None, None)
         self.zeit += 5
         self.c._schritt()
-        self.assertEqual(self.buchung(aid), ('reserviert', 20, 3))
+        self.assertEqual(self.buchung(aid), ('reserviert', 25, 3))
         self.laden(aid, credits=None)
         self.assertEqual(self.buchung(aid), ('berechnet', 3, 3))
 
@@ -685,7 +912,7 @@ class CloudBestand(unittest.TestCase):
         self.ok('zuordnen', id=aid, task_id='manuell')
         self.c._schritt()
         self.assertEqual(self.zeile(aid)['zustand'], 'fertig')
-        self.assertEqual(self.buchung(aid), ('berechnet', 20, 7.74))
+        self.assertEqual(self.buchung(aid), ('berechnet', 25, 7.74))
         self.assertEqual(self.netz.downloads, [URL])
         self.assertEqual(len(self.netz.bestellungen), 1)
 
@@ -736,7 +963,7 @@ class CloudBestand(unittest.TestCase):
         self.netz.antworten[task] = ('generating', cloud._credits(12), None, None)
         self.zeit += 5
         self.c._schritt()
-        self.assertEqual(self.buchung(aid), ('reserviert', 20, 12))
+        self.assertEqual(self.buchung(aid), ('reserviert', 25, 12))
         self.netz.download_fehler.add(URL)
         self.laden(aid, credits=7)
         self.assertEqual(self.zeile(aid)['zustand'], 'abholen')
@@ -875,7 +1102,6 @@ class CloudBestand(unittest.TestCase):
         self.assertEqual(self.c.api(aid=aid)[1]['zustand'], 'offen')
 
     def test_nachladen_ergebnisadressen_und_zweites_bild_getrennter_auftraege(self):
-        self.erweitertes_profil(anzahl_max=2)
         self.einrichten()
         a = self.angebot(anzahl=2)
         eins, zwei = self.ok('bestellen', angebot_id=a['id'])['auftraege']
@@ -900,29 +1126,43 @@ class CloudBestand(unittest.TestCase):
         self.assertEqual(self.zeile(zwei)['zustand'], 'fertig')
 
     def test_vorlagen_realpfad_angebot_sha_groesse_und_alle_vor_upload_pruefen(self):
-        self.erweitertes_profil(arten={'bearbeiten': 'test-edit'}, max_vorlagen=2, vorlagen_feld='input_urls')
         self.einrichten()
-        (self.root / 'a.png').write_bytes(png())
-        for name in ('a.png', 'b.png'):
-            (self.wurzel / name).write_bytes(png(vorher=[(b'tEXt', b'workflow\x00privater Pfad')]))
+        geheim = rb'C:\Geheim\projekt'
+        vorher = [(b'tEXt', b'Prompt\0' + geheim), (b'iTXt', b'Workflow\0\0\0\0\0' + geheim),
+                  (b'zTXt', b'Workflow\0\0' + zlib.compress(geheim)), (b'eXIf', geheim)]
+        pixel = [b'\x11\x12\x13', b'\x21\x22\x23']
+        for name, rgb in zip(('a.png', 'b.png'), pixel):
+            (self.wurzel / name).write_bytes(png(vorher=vorher, strom=b'\0' + rgb))
         vs = [dict(art='bibliothek', pfad=f'{name}.png') for name in ('a', 'b')]
-        for falsch in ([dict(art='datei', pfad=str(self.root / 'a.png'))],
-                       [dict(art='bibliothek', pfad='../a.png')], vs + vs[:1]):
-            self.nein('vorlage', 'angebot', modell_id=FEST, format='quadrat', prompt='Test', art='bearbeiten', vorlagen=falsch)
-        a = self.angebot(art='bearbeiten', vorlagen=vs)
+        a = self.angebot(VARIABEL, art='bearbeiten', vorlagen=vs)
         original = (self.wurzel / 'b.png').read_bytes()
         self.assertEqual([v['name'] for v in a['vorlagen']], ['a.png', 'b.png'])
         aid = self.ok('bestellen', angebot_id=a['id'])['auftraege'][0]
         d = json.loads(self.zeile(aid)['daten'])
         self.assertEqual(d['vorlagen'][1]['sha256'], hashlib.sha256(original).hexdigest())
         self.assertEqual(d['vorlagen'][1]['groesse'], len(original))
-        (self.wurzel / 'b.png').write_bytes(png())
-        self.c._schritt()
+        # Gleiche Größe und gültiges PNG, nur das Pixel hat sich geändert.
+        geaendert = png(vorher=vorher, strom=b'\0\x31\x32\x33')
+        self.assertEqual(len(geaendert), len(original))
+        (self.wurzel / 'b.png').write_bytes(geaendert)
+        abschliessen = self.c._versand_ohne_bestellung
+
+        def einmal_besetzt(*args):
+            if storno.call_count == 1:
+                raise sqlite3.OperationalError('database is locked')
+            abschliessen(*args)
+
+        with mock.patch.object(self.c, '_versand_ohne_bestellung', side_effect=einmal_besetzt) as storno, \
+                mock.patch.object(cloud.time, 'sleep') as warten:
+            self.assertTrue(self.c._schritt())
+            warten.assert_called_once_with(1)
+            self.assertEqual(storno.call_args_list, [mock.call(aid, 'hochladen', 'storniert', 'vorlage')] * 2)
         self.assertFalse(self.netz.uploads)
+        self.assertFalse(self.netz.bestellungen)
         self.assertEqual(self.zeile(aid)['zustand'], 'storniert')
         self.assertEqual(self.buchung(aid), ('frei', 0, None))
         (self.wurzel / 'b.png').write_bytes(original)
-        aid = self.order(art='bearbeiten', vorlagen=vs)
+        aid = self.order(VARIABEL, art='bearbeiten', vorlagen=vs)
         hochladen = self.netz.hochladen
 
         def datei_veraendern(png_daten, pos):
@@ -932,12 +1172,296 @@ class CloudBestand(unittest.TestCase):
         with mock.patch.object(self.netz, 'hochladen', side_effect=datei_veraendern):
             self.c._schritt()
         self.assertEqual(self.zeile(aid)['zustand'], 'laeuft')
-        self.assertEqual(self.netz.uploads, [cloud.png_bereinigen(original)] * 2)
+        self.assertEqual(len(self.netz.uploads), 2)
+        for ergebnis, rgb in zip(self.netz.uploads, pixel):
+            self.assertEqual(ergebnis, png(strom=b'\0' + rgb))
+            teile = dict(bloecke(ergebnis))
+            self.assertEqual(list(teile), [b'IHDR', b'IDAT', b'IEND'])
+            self.assertEqual(zlib.decompress(teile[b'IDAT']), b'\0' + rgb)
+            for marker in (geheim, b'Prompt', b'Workflow'):
+                self.assertNotIn(marker, ergebnis)
         self.assertEqual(self.netz.bestellungen[-1][2]['input_urls'], ['https://upload.example/1', 'https://upload.example/2'])
+
+    def test_s3b_unzulaessige_quellen_und_pngs_werden_vor_angebot_abgelehnt(self):
+        self.einrichten()
+        extern = self.root / 'Extern.png'
+        extern.write_bytes(png())
+        (self.wurzel / 'Vorlage.png').write_bytes(png())
+        vs = [dict(art='bibliothek', pfad='Vorlage.png')]
+        for roh in ([], vs * 9, [dict(art='datei', pfad=vs[0]['pfad'])],
+                    *([dict(art='bibliothek', pfad=p)] for p in (str(extern), '../Extern.png', '..\\Extern.png'))):
+            with self.subTest(vorlagen=roh):
+                self.nein('vorlage', 'angebot', modell_id=FEST, art='bearbeiten',
+                          format='quadrat', prompt='Test', vorlagen=roh)
+        self.nein('vorlage', 'angebot', modell_id=FEST, art='bild', format='quadrat', prompt='Test', vorlagen=vs)
+        self.assertEqual(self.angebot(art='bearbeiten', vorlagen=vs * 8)['anzahl'], 1)
+
+        objekte = {'Vorlage.jpg': png(), 'Vorlage.webp': png(), 'Breite.png': png(breite=4097),
+                   'Hoehe.png': png(hoehe=4097), 'Kanal.png': png(tiefe=16), 'Palette.png': png(farbtyp=3),
+                   'Zeilensprung.png': png(interlace=1), 'Filter.png': png(strom=b'\x05\x01\x02\x03'),
+                   'Zusatzstrom.png': png(gepackt=zlib.compress(b'\0\x01\x02\x03') + b'extra')}
+        for name, daten in objekte.items():
+            with self.subTest(datei=name):
+                (self.wurzel / name).write_bytes(daten)
+                self.nein('vorlage', 'angebot', modell_id=FEST, art='bearbeiten', format='quadrat',
+                          prompt='Test', vorlagen=[dict(art='bibliothek', pfad=name)])
+        self.assertFalse(self.netz.uploads)
+        self.assertFalse(self.netz.bestellungen)
+
+    def test_s3b_grenzen_je_vorlage_und_fuer_den_gesamten_satz(self):
+        self.einrichten()
+        gross = self.wurzel / 'Gross.png'
+        with gross.open('wb') as f:
+            f.truncate(30 * cloud.MB + 1)
+        angaben = dict(modell_id=FEST, art='bearbeiten', format='quadrat', prompt='Test')
+        self.nein('vorlage', 'angebot', **angaben, vorlagen=[dict(art='bibliothek', pfad=gross.name)])
+        daten = png(vorher=[(b'tEXt', b'Prompt\0' + b'A' * (26 * cloud.MB))])
+        vs = []
+        for n in range(4):
+            pfad = self.wurzel / f'{n + 1}.png'
+            pfad.write_bytes(daten)
+            vs.append(dict(art='bibliothek', pfad=pfad.name))
+        self.assertEqual(len(self.ok('angebot', **angaben, vorlagen=vs[:3])['vorlagen']), 3)
+        self.nein('vorlage', 'angebot', **angaben, vorlagen=vs)
+        self.assertFalse(self.netz.uploads)
+
+    def test_s3b_interne_und_verschachtelte_pngs_sind_keine_bibliotheksvorlagen(self):
+        self.einrichten()
+        (self.wurzel / 'Sichtbar.png').write_bytes(png())
+        for rel in ('_gesicht/intern.png', '_versuche/test.png', '.versteckt/test.png',
+                    '.versteckt.png', '_intern.png', 'Praxis/Unterordner/tief.png'):
+            with self.subTest(rel=rel):
+                pfad = self.wurzel / rel
+                pfad.parent.mkdir(parents=True, exist_ok=True)
+                pfad.write_bytes(png())
+                angaben = dict(modell_id=FEST, art='bearbeiten', format='quadrat', prompt='Test')
+                alt = self.ok('angebot', **angaben, vorlagen=[dict(art='bibliothek', pfad='Sichtbar.png')])
+                aid, = self.ok('bestellen', angebot_id=alt['id'])['auftraege']
+                # Entspricht einem älteren Angebot, das den nicht sichtbaren Bibliothekspfad noch akzeptiert hat.
+                snapshot = json.loads(self.zeile(aid)['daten'])
+                snapshot['vorlagen'][0].update(rel=rel, pfad=str(pfad), name=pfad.name)
+                with self.c._db(True) as db:
+                    db.execute('UPDATE angebote SET daten=? WHERE id=?', (json.dumps(snapshot), alt['id']))
+                with mock.patch.object(cloud._CloudDatei, 'lesen', autospec=True) as lesen:
+                    self.nein('vorlage', 'angebot', **angaben, vorlagen=[dict(art='bibliothek', pfad=rel)])
+                    self.assertTrue(self.c._schritt())
+                    lesen.assert_not_called()
+                self.assertEqual((self.zeile(aid)['zustand'], self.zeile(aid)['meldung']), ('storniert', 'vorlage'))
+                self.assertEqual(self.buchung(aid), ('frei', 0, None))
+        self.assertFalse(self.netz.uploads)
+        self.assertFalse(self.netz.bestellungen)
+
+    def test_s3b_kanonisches_projekt_wird_auch_ueber_sichtbare_junction_geprueft(self):
+        import _winapi
+
+        self.einrichten()
+        for nr, rel in enumerate(('_gesicht', '.versteckt', 'Praxis/Unterordner')):
+            with self.subTest(rel=rel):
+                ziel = self.wurzel / rel
+                ziel.mkdir(parents=True)
+                projekt = self.wurzel / f'Auswahl{nr}'
+                projekt.mkdir()
+                for ordner in (projekt, ziel):
+                    (ordner / 'Bild.png').write_bytes(png())
+                vs = [dict(art='bibliothek', pfad=f'{projekt.name}/Bild.png')]
+                aid = self.order(art='bearbeiten', vorlagen=vs)
+                projekt.rename(self.wurzel / f'Alt{nr}')
+                _winapi.CreateJunction(str(ziel), str(projekt))
+                self.addCleanup(projekt.rmdir)
+                with mock.patch.object(cloud._CloudDatei, 'lesen', autospec=True) as lesen:
+                    self.nein('vorlage', 'angebot', modell_id=FEST, art='bearbeiten', format='quadrat',
+                              prompt='Test', vorlagen=vs)
+                    self.assertTrue(self.c._schritt())
+                    lesen.assert_not_called()
+                self.assertEqual((self.zeile(aid)['zustand'], self.zeile(aid)['meldung']), ('storniert', 'vorlage'))
+                self.assertEqual(self.buchung(aid), ('frei', 0, None))
+        self.assertFalse(self.netz.uploads)
+        self.assertFalse(self.netz.bestellungen)
+
+    def test_s3b_gesichtsablage_schliesst_auch_ihr_sichtbares_junction_ziel_aus(self):
+        import _winapi
+
+        self.einrichten()
+        praxis = self.wurzel / 'Praxis'
+        praxis.mkdir()
+        (praxis / 'Privat.png').write_bytes(png())
+        intern = self.wurzel / '_gesicht'
+        _winapi.CreateJunction(str(praxis), str(intern))
+        self.addCleanup(intern.rmdir)
+        self.nein('vorlage', 'angebot', modell_id=FEST, art='bearbeiten', format='quadrat', prompt='Test',
+                  vorlagen=[dict(art='bibliothek', pfad='Praxis/Privat.png')])
+        self.assertFalse(self.netz.uploads)
+
+    def test_s3b_angebot_und_begleitdatei_speichern_ntfs_schreibweise(self):
+        self.einrichten()
+        praxis = self.wurzel / 'Praxis'
+        praxis.mkdir()
+        (praxis / 'Team.png').write_bytes(png())
+        a = self.angebot(art='bearbeiten', vorlagen=[dict(art='bibliothek', pfad='praxis\\TEAM.PNG')])
+        self.assertEqual(a['vorlagen'], [{'name': 'Team.png', 'ordner': 'Praxis', 'groesse': len(png())}])
+        aid, = self.ok('bestellen', angebot_id=a['id'])['auftraege']
+        d = json.loads(self.zeile(aid)['daten'])['vorlagen'][0]
+        self.assertEqual((d['rel'], d['name']), ('Praxis/Team.png', 'Team.png'))
+        self.assertTrue(self.c._schritt())
+        self.laden(aid)
+        begleit = self.wurzel / f'Bearbeitet-c_{aid}_1.png.json'
+        info = json.loads(begleit.read_text(encoding='utf-8'))
+        self.assertEqual(info['vorlagen'], [dict(art='bibliothek', pfad='Praxis/Team.png', rolle='vorlage')])
+        self.assertEqual(info['cloud']['hochgeladen'], [dict(pfad='Praxis/Team.png', name='Team.png', sha256=d['sha256'])])
+
+    def test_s3b_dateisymlink_im_projekt_wird_auch_nach_angebot_abgelehnt(self):
+        self.einrichten()
+        projekt = self.wurzel / 'Projekt'
+        projekt.mkdir()
+        pfad = projekt / 'Bild.png'
+        extern = self.root / pfad.name
+        extern.write_bytes(png())
+        pfad.write_bytes(png())
+        angaben = dict(modell_id=FEST, art='bearbeiten', format='quadrat', prompt='Test',
+                       vorlagen=[dict(art='bibliothek', pfad='Projekt/Bild.png')])
+        a = self.ok('angebot', **angaben)
+        pfad.unlink()
+        try:
+            pfad.symlink_to(extern)
+        except OSError as ex:
+            if getattr(ex, 'winerror', None) == 1314:
+                self.skipTest('Windows-Prozess darf keine Dateisymlinks anlegen')
+            raise
+        with mock.patch.object(cloud._CloudDatei, 'lesen', autospec=True) as lesen:
+            self.nein('pfad', 'angebot', **angaben)
+            aid, = self.ok('bestellen', angebot_id=a['id'])['auftraege']
+            self.assertTrue(self.c._schritt())
+            lesen.assert_not_called()
+        self.assertEqual((self.zeile(aid)['zustand'], self.buchung(aid)), ('storniert', ('frei', 0, None)))
+        self.assertFalse(self.netz.uploads)
+
+    def test_s3b_handle_verweigert_ausgetauschtes_projekt_vor_dem_lesen(self):
+        import _winapi
+
+        self.einrichten()
+        projekt = self.wurzel / 'Projekt'
+        extern = self.root / 'Extern'
+        for ordner in (projekt, extern):
+            ordner.mkdir()
+            (ordner / 'Bild.png').write_bytes(png())
+        vs = [dict(art='bibliothek', pfad='Projekt/Bild.png')]
+        aid = self.order(art='bearbeiten', vorlagen=vs)
+        dateityp = cloud._CloudDatei
+
+        def vor_dem_oeffnen(*args, **kw):
+            projekt.rename(self.wurzel / 'Verschoben')
+            _winapi.CreateJunction(str(extern), str(projekt))
+            self.addCleanup(projekt.rmdir)
+            return dateityp(*args, **kw)
+
+        with mock.patch.object(cloud, '_CloudDatei', side_effect=vor_dem_oeffnen) as oeffnen, \
+                mock.patch.object(dateityp, 'lesen', autospec=True) as lesen:
+            self.assertTrue(self.c._schritt())
+            oeffnen.assert_called_once()
+            lesen.assert_not_called()
+        self.assertEqual((self.zeile(aid)['zustand'], self.buchung(aid)), ('storniert', ('frei', 0, None)))
+        self.assertFalse(self.netz.uploads)
+        self.assertFalse(self.netz.bestellungen)
+
+    def test_s3b_handle_verweigert_reparse_attribut_vor_dem_lesen(self):
+        self.einrichten()
+        (self.wurzel / 'Bild.png').write_bytes(png())
+        dateiinfo = cloud._KERNEL.GetFileInformationByHandle
+
+        def reparse_attribut(handle, puffer):
+            ok = dateiinfo(handle, puffer)
+            ctypes.cast(puffer, ctypes.POINTER(cloud._DateiInformation)).contents.attribute |= 0x400
+            return ok
+
+        with mock.patch.object(cloud._KERNEL, 'GetFileInformationByHandle', side_effect=reparse_attribut), \
+                mock.patch.object(cloud._KERNEL, 'CreateFileW', wraps=cloud._KERNEL.CreateFileW) as oeffnen, \
+                mock.patch.object(cloud._CloudDatei, 'lesen', autospec=True) as lesen:
+            self.nein('pfad', 'angebot', modell_id=FEST, art='bearbeiten', format='quadrat', prompt='Test',
+                      vorlagen=[dict(art='bibliothek', pfad='Bild.png')])
+            oeffnen.assert_called_once()
+            self.assertTrue(oeffnen.call_args.args[5] & 0x00200000)
+            lesen.assert_not_called()
+        self.assertFalse(self.netz.uploads)
+
+    def test_s3b_unklarer_vorgaenger_vergleicht_vorlagensatz_in_reihenfolge(self):
+        self.einrichten()
+        for name, rgb in [('a.png', 1), ('b.png', 2), ('kopie.png', 1)]:
+            (self.wurzel / name).write_bytes(png(strom=bytes((0, rgb, rgb, rgb))))
+        vs = [dict(art='bibliothek', pfad=n) for n in ('a.png', 'b.png', 'kopie.png')]
+        aid = self.order(art='bearbeiten', vorlagen=vs[:2])
+        self.netz.annahme = mock.Mock(side_effect=TimeoutError)
+        self.assertTrue(self.c._schritt())
+        self.assertEqual(self.zeile(aid)['zustand'], 'unklar')
+        for satz, erwartet in [(vs[:2], True), ([vs[2], vs[1]], True),
+                                (vs[:2][::-1], False), ([vs[0], vs[2]], False)]:
+            with self.subTest(vorlagen=satz):
+                self.assertIs(self.angebot(art='bearbeiten', vorlagen=satz)['unklarer_vorgaenger'], erwartet)
+
+    def test_s3b_bestellung_prueft_gesamtgrenzen_und_bucht_atomar(self):
+        self.einrichten()
+        angebot = self.angebot(VARIABEL, anzahl=2)
+        self.assertEqual((angebot['schaetzung_betrag'], angebot['reservier_betrag']), (24, 50))
+        self.ok('einstellungen', grenze_auftrag=49)
+        self.nein('grenze_auftrag', 'bestellen', angebot_id=angebot['id'])
+        self.ok('einstellungen', grenze_auftrag=50, grenze_monat=49)
+        self.nein('grenze_monat', 'bestellen', angebot_id=angebot['id'])
+        self.ok('einstellungen', grenze_monat=50)
+        with self.c._db(True) as db:
+            db.execute("""CREATE TRIGGER zweite_buchung_abbrechen BEFORE INSERT ON buchungen
+                WHEN (SELECT position FROM auftraege WHERE id=NEW.auftrag_id) = 2
+                BEGIN SELECT RAISE(ABORT, 'Testabbruch'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.c.bestellen(angebot['id'])
+        with self.c._db(True) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM auftraege').fetchone()[0], 0)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM buchungen').fetchone()[0], 0)
+            db.execute('DROP TRIGGER zweite_buchung_abbrechen')
+        self.assertFalse(self.netz.bestellungen)
+        ids = self.ok('bestellen', angebot_id=angebot['id'])['auftraege']
+        self.assertEqual([self.buchung(aid) for aid in ids], [('reserviert', 25, None)] * 2)
+        self.assertEqual(len(ids), 2)
+
+    def test_s3b_mehrere_bearbeitungen_einzeln_gebucht_und_veroeffentlicht(self):
+        self.einrichten()
+        projekt = self.wurzel / 'Projekt'
+        projekt.mkdir()
+        vorlage = projekt / 'Bild.png'
+        vorlage.write_bytes(png())
+        vs = [dict(art='bibliothek', pfad='Projekt\\Bild.png')]
+        for anzahl in (2, 3, 4):
+            with self.subTest(anzahl=anzahl):
+                a = self.angebot(art='bearbeiten', projekt=projekt.name, vorlagen=vs, anzahl=anzahl)
+                self.assertEqual((a['anzahl'], a['reservier_betrag']), (anzahl, 18 * anzahl))
+                self.assertEqual(a['vorlagen'], [dict(name=vorlage.name, ordner=projekt.name, groesse=len(png()))])
+                ids = self.ok('bestellen', angebot_id=a['id'])['auftraege']
+                self.assertEqual(len(set(ids)), anzahl)
+                self.assertEqual(self.ok('bestellen', angebot_id=a['id'])['auftraege'], ids)
+                self.assertEqual([self.zeile(aid)['position'] for aid in ids], list(range(1, anzahl + 1)))
+                self.assertEqual([self.buchung(aid) for aid in ids], [('reserviert', 18, None)] * anzahl)
+                bisher = len(self.netz.bestellungen)
+                for _ in ids:
+                    self.assertTrue(self.c._schritt())
+                    task = self.netz.bestellungen[-1][0]
+                    aid, = [aid for aid in ids if self.zeile(aid)['task_id'] == task]
+                    self.laden(aid)
+                    self.assertEqual(self.buchung(aid), ('berechnet', 18, 18))
+                    pfad = projekt / f'Bearbeitet-c_{aid}_1.png'
+                    self.assertEqual(pfad.read_bytes(), png())
+                    self.assertEqual(self.journal(aid)['zustand'], 'veroeffentlicht')
+                    begleit = pfad.with_name(pfad.name + '.json').read_text(encoding='utf-8')
+                    meta = json.loads(begleit)
+                    self.assertEqual(meta['vorlagen'], [dict(art='bibliothek', pfad='Projekt/Bild.png', rolle='vorlage')])
+                    self.assertEqual(meta['cloud']['hochgeladen'], [
+                        dict(pfad='Projekt/Bild.png', name=vorlage.name, sha256=hashlib.sha256(png()).hexdigest())])
+                    self.assertEqual(self.c.info(str(pfad)), meta)
+                    for marker in (TESTWERT, str(self.root).replace('\\', '\\\\'), 'https://'):
+                        self.assertNotIn(marker, begleit)
+                self.assertEqual(len(self.netz.bestellungen) - bisher, anzahl)
+                self.assertEqual(len(self.netz.uploads), len(self.netz.bestellungen))
 
     def test_seedance_startbild_adaptive_und_vorlage_groesse(self):
         self.erweitertes_profil(arten={'video_bild': 'bytedance/seedance-2-5'}, max_vorlagen=2,
-                                format_mit_startbild='adaptive', frist_sekunden=2400)
+                                vorlagen_feld=None, format_mit_startbild='adaptive', frist_sekunden=2400)
         self.einrichten()
         pfad = self.wurzel / 'Start.png'
         pfad.write_bytes(png())
@@ -1750,6 +2274,23 @@ class NetzTest(unittest.TestCase):
                 self.assertIn(b'name="file"; filename="vorlage-2.png"', daten)
                 self.assertIn(png(), daten)
 
+    def test_s3b_upload_429_5xx_und_ungueltige_antwort_bleiben_voruebergehend(self):
+        for status, d in ((429, {'code': 413}), (503, {'code': 401}), (200, {'code': []}), (200, {'code': 200})):
+            with self.subTest(status=status, d=d), mock.patch.object(self.kie, '_anfrage', return_value=(status, d)):
+                with self.assertRaises(cloud.CloudFehler) as fehler:
+                    self.kie.hochladen(png(), 1)
+                self.assertEqual(fehler.exception.code, 'netz')
+        with mock.patch.object(self.kie, '_anfrage', side_effect=TimeoutError(TESTWERT)):
+            with self.assertRaises(cloud.CloudFehler) as fehler:
+                self.kie.hochladen(png(), 1)
+            self.assertEqual(fehler.exception.code, 'netz')
+            self.assertNotIn(TESTWERT, str(fehler.exception))
+        with mock.patch.object(self.kie, 'schluessel', return_value=None), mock.patch.object(self.kie, '_anfrage') as anfrage:
+            with self.assertRaises(cloud.CloudFehler) as fehler:
+                self.kie.hochladen(png(), 1)
+            self.assertEqual(fehler.exception.code, 'schluessel_fehlt')
+            anfrage.assert_not_called()
+
     @staticmethod
     def dns(*ips):
         return [(socket.AF_INET6 if ':' in ip else socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '',
@@ -1887,6 +2428,471 @@ class WerkstattRoute(unittest.TestCase):
         anfrage.do_GET()
         anfrage.werkstatt.studio.cloud_aktion.assert_called_with(aid='test')
 
+    def test_browser_cloud_bearbeiten_formular_und_grossansicht(self):
+        self._browser_cloud_szenario('formular')
+
+    def test_browser_ersatz_angebot_verfaellt_bei_geaenderten_vorlagen(self):
+        self._browser_cloud_szenario('ersatz')
+
+    def test_browser_ersatz_angebot_verfaellt_beim_entfernen_des_originals(self):
+        self._browser_cloud_szenario('original')
+
+    def test_browser_exakter_bibliothekspfad_hat_vorrang_mehrdeutiger_pfad_wird_abgelehnt(self):
+        self._browser_cloud_szenario('mehrdeutig')
+
+    def test_browser_wiederholung_prueft_kanonische_datei_im_frischen_bibliotheksstand(self):
+        self._browser_cloud_szenario('wiederholen')
+
+    def test_browser_spaeteres_angebot_prueft_bibliothek_erneut_und_wartet_nur_einmal(self):
+        self._browser_cloud_szenario('spaeter')
+
+    def _browser_cloud_szenario(self, szenario):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node fehlt')
+        datei = Path(studio.__file__).with_name('web') / 'studio.js'
+        code = r'''
+const assert = require('node:assert/strict');
+const src = require('node:fs').readFileSync(process.argv[1], 'utf8');
+const vm = require('node:vm');
+const felder = new Map();
+let letzterKlick;
+const knoten = (tag, attrs = {}, ...kinder) => {
+  const listener = new Map();
+  const e = {
+    tag, attrs, value: '', dataset: {}, style: {}, className: attrs.class || '',
+    replaceChildren(...ks) { this.children = ks; }, append(...ks) { this.children.push(...ks); },
+    get options() { return this.children; },
+    get selectedOptions() { return this.options.filter((o) => o.value === this.value); },
+    querySelectorAll: () => [], focus() {}, setSelectionRange() {}, scrollIntoView() {},
+    getBoundingClientRect: () => ({ width: 100, height: 100 }),
+    closest: (sel) => sel === 'label' ? e.label : null,
+    setAttribute: (name, value) => { attrs[name] = value; }, getAttribute: (name) => attrs[name],
+    classList: { toggle() {}, contains: (klasse) => e.className.split(' ').includes(klasse) },
+    showModal() { this.open = true; }, close() { this.open = false; this.fire('close'); },
+    addEventListener(art, fn) { listener.set(art, [...(listener.get(art) || []), fn]); },
+    fire(art, daten) {
+      const ev = { target: this, currentTarget: this, preventDefault() {}, stopPropagation() {}, ...daten };
+      return Promise.all([this['on' + art], ...(listener.get(art) || [])].filter(Boolean).map((fn) => fn(ev)));
+    },
+    click() { if (!this.disabled) return letzterKlick = this.fire('click'); },
+    children: kinder, textContent: attrs.text ?? kinder.filter((k) => typeof k === 'string').join(''),
+    ...attrs,
+  };
+  if (attrs.id) felder.set('#' + attrs.id, e);
+  return e;
+};
+const elem = (name) => {
+  if (name === '#dialog video') return null;
+  if (!felder.has(name)) felder.set(name, Object.assign(knoten('element'), { label: {} }));
+  return felder.get(name);
+};
+const radios = ['bild', 'bearbeiten', 'freistellen', 'video_szenen'].map((value) => knoten('input', { value }));
+for (const r of radios) Object.defineProperty(r, 'checked', {
+  get: () => aktuellerModus === r.value, set: (an) => { if (an) aktuellerModus = r.value; },
+});
+let aktuellerModus = 'bild';
+const document = knoten('document');
+document.querySelector = (sel) => {
+  if (sel === 'input[name="st-art"]:checked') return radios.find((r) => r.checked);
+  const art = sel.match(/^input\[name="st-art"\]\[value="([^"]+)"\]$/)?.[1];
+  return art ? radios.find((r) => r.value === art) : elem(sel);
+};
+document.querySelectorAll = (sel) => sel === 'input[name="st-art"]' ? radios : [];
+const kontext = { document, window: {}, $: elem, h: knoten, clearTimeout() {}, setTimeout() {},
+  console, assert, szenario: process.argv[2], klickFertig: () => letzterKlick,
+  naechsteRunde: () => new Promise(setImmediate), failed: () => { process.exitCode = 1; } };
+vm.runInNewContext(src + `
+const eingaben = [];
+const pruefAufrufe = [];
+const bibAufrufe = [];
+let bibServer;
+let bibOffline = false;
+let bibWarte;
+let warte;
+const normWin = (s) => s.replace(/\\\\/g, '/').replace(/[A-ZÄÖÜ]/g, (c) => c.toLowerCase());
+function api(pfad, daten) {
+  if (pfad.startsWith('/api/studio/bibliothek')) {
+    assert.equal(pfad, '/api/studio/bibliothek?neu=1');
+    assert.equal(daten, undefined);
+    bibAufrufe.push(pfad);
+    if (bibOffline) return Promise.reject(new Error('offline'));
+    const antwort = { eintraege: [...bibServer], stand: bibAufrufe.length };
+    return bibWarte ? new Promise((resolve) => { bibWarte = () => resolve(antwort); }) : Promise.resolve(antwort);
+  }
+  assert.equal(pfad, '/api/studio/cloud');
+  if (daten.aktion === 'vorlagen_pruefen') {
+    pruefAufrufe.push(daten.pfade);
+    const pfade = Object.fromEntries(daten.pfade.map((p) => [
+      p, bibServer.find((e) => normWin(e.pfad) === normWin(p))?.pfad ?? null,
+    ]));
+    return Promise.resolve({ pfade });
+  }
+  assert.ok(['angebot', 'ersatz_angebot'].includes(daten.aktion));
+  eingaben.push(daten);
+  const anzahl = daten.anzahl ?? 1;
+  const antwort = {
+    id: 'a' + eingaben.length, modell: 'Nano Banana Pro', anzahl, preis_art: 'fest',
+    reservier_betrag: 18 * anzahl, ablauf: Date.now() / 1000 + 300, vorlagen: [], usd_je_credit: .005,
+  };
+  return warte ? new Promise((resolve) => { warte = () => resolve(antwort); }) : Promise.resolve(antwort);
+}
+stAktualisieren = async () => {};
+const nano = { id: 'nano-banana-pro', name: 'Nano Banana Pro', sichtbar: true, arten: ['bild', 'bearbeiten'],
+  formate: ['quadrat', 'hoch45'], max_vorlagen: 2, anzahl_max: 3, standard: '2k',
+  stufen: [{ id: '2k', name: '2K' }, { id: 'andere', name: 'Andere Stufe' }] };
+const seedream = { ...nano, id: 'seedream-5-5', name: 'Seedream 5.5', arten: ['bild'], max_vorlagen: 0 };
+const formate = [{ id: 'quadrat', breite: 1024, hoehe: 1024, standard: true }];
+const videoCfg = { fps: 24, max_referenzbilder: 3, qualitaet: [{ schritte: 20, name: 'Beste', standard: true }],
+  formate: [{ id: 'quadrat', name: 'Quadrat', breite: 1024, hoehe: 1024, standard: true }],
+  laengen: [{ bilder: 124, name: '5 s', standard: true }] };
+ST.stand = {
+  comfy: { laeuft: false }, projekte: [],
+  einstellungen: { cloud_zustand: 'bereit', cloud_verfuegbar: true, cloud_modelle: [nano, seedream],
+    max_vorlagen: 1, formate, video: videoCfg, qualitaet: [], details_verfuegbar: true, sekunden_je_schritt: 1 },
+};
+ST.modus = 'bild';
+const a = { pfad: 'Praxis/Team.png', zeit: 10, medium: 'bild' };
+const b = { pfad: 'Projekt/b.png', zeit: 20, medium: 'bild' };
+bibServer = [a, b];
+ST.bib = { eintraege: [...bibServer] };
+const vorlage = (e) => ({ art: 'bibliothek', pfad: e.pfad, rolle: 'vorlage' });
+const bearbeitung = (v) => ({ pfad: 'Praxis/Bearbeitet-c_test_1.png', projekt: 'Praxis',
+  info: { art: 'bearbeiten', anbieter: 'kie.ai', prompt: 'Heller', bildformat: 'quadrat',
+    vorlagen: [v], cloud: { modell_id: nano.id, stufe: '2k', hochgeladen: [{ pfad: v.pfad }] } } });
+function optionen(sel, werte, wert) {
+  $(sel).replaceChildren(...werte.map((v) => option(v, v)));
+  $(sel).value = wert;
+}
+const modus = async (art) => {
+  const damit = document.querySelectorAll('input[name="st-art"]').find((r) => r.value === art);
+  damit.checked = true;
+  await damit.fire('change');
+};
+const knotenUnter = (e) => (e.children || []).filter(Boolean).flatMap((k) => [k, ...knotenUnter(k)]);
+const textUnter = (e) => [e, ...knotenUnter(e)].map((k) => typeof k === 'string' ? k : k.textContent).join(' ');
+const meldung = () => textUnter($('#st-rueck'));
+const auswahl = async (modell) => {
+  $('#st-rechnen-mit').value = modell;
+  await $('#st-rechnen-mit').fire('change');
+};
+const taste = async (key) => { $('#dialog').open = true; await document.fire('keydown', { key }); await klickFertig(); };
+const chipKnopf = (zeichen) => knotenUnter($('#st-vorlagen-feld')).find((k) => k.textContent === zeichen);
+optionen('#st-format', ['quadrat', 'hoch45', 'banner31', 'panorama41', 'eigen'], 'banner31');
+optionen('#st-anzahl', ['1', '2', '3', '4'], '4');
+$('#st-groesse').value = 'vorlage';
+$('#st-prompt').value = 'Blatt';
+
+async function formularUndGrossansicht() {
+  await auswahl(nano.id);
+  assert.equal($('#st-format').value, 'quadrat');
+  assert.equal($('#st-anzahl').value, '3');
+  assert.equal($('#st-anzahl').options.at(-1).disabled, true);
+  await cloudAngebotHolen();
+  assert.equal(eingaben.at(-1).art, 'bild');
+  assert.equal(eingaben.at(-1).anzahl, 3);
+  await modus('bearbeiten');
+  assert.equal(ST.cloudAngebot, null);
+  assert.equal(ST.cloudModell, nano.id);
+  for (const id of ['#st-rechnen-mit-feld', '#st-format-feld', '.st-variation', '#st-anzahl-feld']) {
+    assert.equal($(id).hidden, false, id);
+  }
+  for (const id of ['#st-details-feld', '#st-genau-feld', '#st-groesse-feld', '#st-eigen',
+      '#st-durchsichtig-feld', '#st-unzensiert-feld', '#st-ausformulieren-feld', '#st-variation-tipp', '#st-variation']) {
+    assert.equal($(id).hidden, true, id);
+  }
+  assert.equal($('#st-zufall').closest('label').hidden, true);
+  assert.equal($('#st-qualitaet').closest('label').hidden, true);
+  assert.equal($('#st-format').options.slice(2).every((o) => o.disabled), true);
+  const bereich = () => textUnter($('#st-vorlagen-feld'));
+  assert.match(bereich(), /Vorlagen werden zu kie.ai hochgeladen und dort einige Tage gespeichert. Keine Patientenbilder. Fotos vorher im Studio als PNG ablegen./);
+  assert.doesNotMatch(bereich(), /Aus Datei/);
+  await cloudAngebotHolen();
+  assert.match(meldung(), /mindestens eine PNG-Vorlage/);
+  ST.vorlagen = [{ ...vorlage(a), art: 'datei' }];
+  await cloudAngebotHolen();
+  assert.match(meldung(), /nur PNG-Vorlagen aus der Studio-Bibliothek/);
+  ST.vorlagen = [{ ...vorlage(a), pfad: 'a.jpg' }];
+  await cloudAngebotHolen();
+  assert.match(meldung(), /nur PNG-Vorlagen aus der Studio-Bibliothek/);
+  assert.equal(eingaben.length, 1);
+  ST.vorlagen = [];
+  assert.equal(vorlageDazu(vorlage(a)), true);
+  await cloudAngebotHolen();
+  assert.equal(eingaben.at(-1).art, 'bearbeiten');
+  assert.equal(eingaben.at(-1).vorlagen[0].pfad, a.pfad);
+  assert.equal(vorlageDazu(vorlage(b)), true);
+  assert.equal(ST.cloudAngebot, null);
+  assert.equal(vorlageDazu(vorlage({ pfad: 'dritte.png' })), false);
+  ST.vorlagen.push(vorlage({ pfad: 'dritte.png' }));
+  formAnpassen();
+  assert.match(bereich(), /Vorlagen entfernen/);
+  await cloudAngebotHolen();
+  assert.match(meldung(), /erlaubt bis zu 2/);
+  assert.equal(ST.vorlagen.length, 3);
+  ST.vorlagen.pop();
+  formAnpassen();
+  await cloudAngebotHolen();
+  $('#st-anzahl').value = '2';
+  await $('#st-anzahl').fire('change');
+  assert.equal(ST.cloudAngebot, null);
+  await cloudAngebotHolen();
+  assert.equal(eingaben.at(-1).anzahl, 2);
+  await knotenUnter($('#st-vorlagen-feld')).find((k) => k.textContent === '↑').click();
+  assert.equal(ST.cloudAngebot, null);
+  assert.equal(ST.vorlagen[0].pfad, b.pfad);
+  warte = true;
+  const holt = cloudAngebotHolen();
+  await naechsteRunde();
+  assert.equal(typeof warte, 'function');
+  await knotenUnter($('#st-vorlagen-feld')).find((k) => k.textContent === '×').click();
+  warte();
+  await holt;
+  warte = false;
+  assert.equal(ST.cloudAngebot, null);
+  for (const [id, wert, event] of [['#st-format', 'hoch45', 'change'], ['#st-projekt', 'Neu', 'change'],
+      ['#st-prompt', 'Wind', 'input'], ['#st-cloud-stufe', 'andere', 'change']]) {
+    await cloudAngebotHolen();
+    assert.ok(ST.cloudAngebot);
+    $(id).value = wert;
+    await $(id).fire(event);
+    await $('.st-form').fire(event, { target: $(id) });
+    assert.equal(ST.cloudAngebot, null, id);
+  }
+  await modus('bild');
+  assert.equal(ST.cloudModell, nano.id);
+  await auswahl(seedream.id);
+  await cloudAngebotHolen();
+  await modus('bearbeiten');
+  assert.equal(ST.cloudAngebot, null);
+  assert.equal(ST.cloudModell, '');
+  ST.vorlagen = [];
+  formAnpassen();
+  assert.match(bereich(), /Aus Datei/);
+  await auswahl(nano.id);
+  await modus('freistellen');
+  assert.equal(ST.cloudModell, '');
+  assert.equal($('#st-rechnen-mit-feld').hidden, true);
+
+  const e = { pfad: 'Projekt/Bearbeitet-c_test_1.png', name: 'Bearbeitet', projekt: 'Projekt', zeit: 30, medium: 'bild',
+    info: { art: 'bearbeiten', anbieter: 'kie.ai', herkunft: 'studio', prompt: 'Blatt heller', zusatz: 'Look',
+      bildformat: 'hoch45', vorlagen: [vorlage(a), vorlage(b)],
+      cloud: { modell_id: nano.id, stufe: 'andere', hochgeladen: [{ pfad: a.pfad }, { pfad: b.pfad }] } } };
+  ST.liste = [e];
+  detailOeffnen(e.pfad);
+  const bild = knotenUnter($('#dialog')).find((k) => k.tag === 'img');
+  await taste('v');
+  assert.equal(bild.src, dateiUrl(a));
+  await taste('v');
+  assert.equal(bild.src, dateiUrl(e));
+  ST.vorlagen = [vorlage({ pfad: 'Alt.png' })];
+  const vorher = eingaben.length;
+  await taste('m');
+  assert.equal(eingaben.length, vorher);
+  assert.equal(stArt(), 'bearbeiten');
+  assert.equal($('#st-anzahl').value, '1');
+  assert.equal($('#st-cloud-stufe').value, 'andere');
+  assert.equal(ST.vorlagen.map((v) => v.pfad).join(','), [a.pfad, b.pfad].join(','));
+  detailOeffnen(e.pfad);
+  await taste('n');
+  assert.equal(eingaben.length, vorher + 1);
+  assert.equal(eingaben.at(-1).vorlagen.map((v) => v.pfad).join(','), [a.pfad, b.pfad].join(','));
+  assert.equal(eingaben.at(-1).anzahl, 1);
+  assert.equal(eingaben.at(-1).prompt, 'Blatt heller');
+  assert.equal(eingaben.at(-1).zusatz, 'Look');
+  assert.equal(eingaben.at(-1).format, 'hoch45');
+  e.info.vorlagen = [];
+  detailOeffnen(e.pfad);
+  await $('#st-detail-wiederholen').click();
+  assert.equal(eingaben.length, vorher + 2);
+  assert.equal(eingaben.at(-1).vorlagen[0].pfad, a.pfad);
+  bibServer = [a];
+  detailOeffnen(e.pfad);
+  await taste('n');
+  assert.ok(meldung().includes('Vorlage fehlt in der Bibliothek: Projekt/b.png'));
+  e.info.cloud.hochgeladen = [{ name: 'Alt.png' }];
+  await cloudWiederFormular(e, true);
+  assert.match(meldung(), /Bibliothekspfade fehlen/);
+  assert.equal(eingaben.length, vorher + 2);
+}
+
+async function ersatzAngebot() {
+  await auswahl(nano.id);
+  await modus('bearbeiten');
+  const aenderungen = [
+    { vorlagen: [a, b], aendern: () => chipKnopf('×').click() },
+    { vorlagen: [a], aendern: () => chipKnopf('×').click() },
+    { vorlagen: [a], aendern: () => vorlageDazu(vorlage(b)) },
+    { vorlagen: [a, b], aendern: () => chipKnopf('↑').click() },
+    { vorlagen: [a], aendern: () => {
+      $('#st-anzahl').value = '2';
+      return $('#st-anzahl').fire('change');
+    } },
+  ];
+  await pruefeErsatzAenderungen(aenderungen);
+}
+
+async function ersatzOriginal() {
+  await modus('freistellen');
+  await pruefeErsatzAenderungen([
+    { vorlagen: [a], aendern: () => chipKnopf('×').click() },
+    { vorlagen: [a], aendern: () => { $('#st-motiv').value += 'a'; formAnpassen(); } },
+    { vorlagen: [a], aendern: () => { $('#st-stelle').value += 'b'; $('#st-stelle').fire('input'); } },
+  ], 'original');
+  await modus('video_szenen');
+  await pruefeErsatzAenderungen([
+    { vorlagen: [a], aendern: () => $('#st-szene-dazu').click() },
+    { vorlagen: [a], aendern: () => knotenUnter($('#st-szenen-liste')).find((k) => k.textContent === '×').click() },
+    { vorlagen: [a], aendern: () => {
+      const feld = knotenUnter($('#st-szenen-liste')).find((k) => k.tag === 'textarea');
+      feld.value = 'Szene geändert';
+      return feld.fire('input');
+    } },
+  ], 'start');
+}
+
+async function pruefeErsatzAenderungen(aenderungen, rolle = 'vorlage') {
+  for (const laeuft of [false, true]) {
+    for (const { vorlagen, aendern } of aenderungen) {
+      ST.vorlagen = vorlagen.map((e) => ({ ...vorlage(e), rolle }));
+      $('#st-anzahl').value = '1';
+      formAnpassen();
+      warte = laeuft;
+      const holt = cloudAngebotHolen('alter-auftrag');
+      assert.equal(eingaben.at(-1).aktion, 'ersatz_angebot');
+      assert.equal(eingaben.at(-1).id, 'alter-auftrag');
+      if (laeuft) {
+        assert.equal(ST.cloudAnfrageForm, cloudFormSnapshot());
+      } else {
+        await holt;
+        assert.equal(ST.cloudAngebot.ersatz, 'alter-auftrag');
+        assert.equal($('#st-cloud-bestellen').hidden, false);
+      }
+      await aendern();
+      assert.equal($('#st-cloud-bestellen').hidden, true);
+      assert.equal(ST.cloudAngebot, null);
+      assert.match($('#st-cloud-angebot-text').textContent, /verfallen/);
+      if (laeuft) {
+        warte();
+        await holt;
+        assert.equal(ST.cloudAngebot, null);
+        assert.equal($('#st-cloud-bestellen').hidden, true);
+      }
+    }
+  }
+}
+
+async function mehrdeutigeBibliothekspfade() {
+  const gross = { ...a, pfad: 'Praxis/MASSE.png' };
+  const exakt = { ...a, pfad: 'Praxis/Maße.png' };
+  bibServer = [gross, exakt];
+  await auswahl(nano.id);
+  await modus('bearbeiten');
+  vorlageDazu(vorlage(exakt));
+  await cloudAngebotHolen();
+  assert.equal(eingaben[0].vorlagen[0].pfad, exakt.pfad);
+  assert.equal(pruefAufrufe.length, 0);
+  const kleinMasse = { ...exakt, pfad: 'Praxis/masse.png' };
+  ST.vorlagen = [vorlage(kleinMasse)];
+  formAnpassen();
+  await cloudAngebotHolen();
+  assert.equal(pruefAufrufe.length, 1);
+  assert.equal(eingaben[1].vorlagen[0].pfad, gross.pfad);
+
+  // Gelöschte Datei „Maße.png“ darf niemals auf eine verbleibende „Masse.png“ umgebogen werden.
+  bibServer = [{ ...a, pfad: 'Praxis/Masse.png' }];
+  ST.vorlagen = [vorlage(exakt)];
+  formAnpassen();
+  await cloudAngebotHolen();
+  assert.ok(meldung().includes('Vorlage fehlt in der Bibliothek: Praxis/Maße.png'));
+  assert.equal(eingaben.length, 2);
+  assert.equal($('#st-cloud-bestellen').hidden, true);
+  await cloudWiederFormular(bearbeitung(vorlage(exakt)), true);
+  assert.ok(meldung().includes('Vorlage fehlt in der Bibliothek: Praxis/Maße.png'));
+  assert.equal(eingaben.length, 2);
+  assert.equal($('#st-cloud-bestellen').hidden, true);
+}
+
+async function frischeBibliothek() {
+  await auswahl(nano.id);
+  await modus('bearbeiten');
+  const alt = { ...vorlage(a), pfad: 'praxis/team.PNG' };
+  const e = bearbeitung(alt);
+  ST.vorlagen = [{ ...alt }];
+  await cloudAngebotHolen();
+  assert.equal(eingaben[0].vorlagen[0].pfad, a.pfad);
+  assert.equal(bibAufrufe.length, 1);
+  const laden = stBibLaden;
+  const alterBestand = { eintraege: [b] };
+  ST.bib = alterBestand;
+  stBibLaden = async (neu) => {
+    const frisch = await laden(neu);
+    assert.equal(ST.bib, frisch);
+    ST.bib = alterBestand; // Ältere Abfrage trifft nach dem frischen Bibliotheksabruf ein.
+    return frisch;
+  };
+  await cloudWiederFormular(e, true);
+  stBibLaden = laden;
+  assert.equal(bibAufrufe.length, 2);
+  assert.equal(ST.vorlagen[0].pfad, a.pfad);
+  assert.equal(eingaben[1].vorlagen[0].pfad, a.pfad);
+  bibServer = [b];
+  const altStand = { eintraege: [a] };
+  stBibLaden = async (neu) => {
+    const frisch = await laden(neu);
+    ST.bib = altStand; // Gleichzeitig eingetroffene Antwort einer älteren Abfrage.
+    return frisch;
+  };
+  await cloudWiederFormular(e, true);
+  stBibLaden = laden;
+  assert.equal(bibAufrufe.length, 3);
+  assert.ok(meldung().includes('Vorlage fehlt in der Bibliothek: praxis/team.PNG'));
+  assert.equal(eingaben.length, 2);
+  assert.equal($('#st-cloud-bestellen').hidden, true);
+  ST.bib = { eintraege: [a] };
+  bibOffline = true;
+  await cloudWiederFormular(e, true);
+  assert.equal(bibAufrufe.length, 4);
+  assert.match(meldung(), /Bibliothek konnte nicht aktualisiert werden/);
+  assert.equal(eingaben.length, 2);
+}
+
+async function spaeteresAngebot() {
+  await mitAenderungen(bearbeitung(vorlage(a)));
+  assert.equal(bibAufrufe.length, 1);
+  assert.equal(ST.vorlagen[0].pfad, a.pfad);
+  assert.equal(eingaben.length, 0);
+  bibServer = [b];
+  await $('#st-erstellen').click();
+  assert.equal(bibAufrufe.length, 2);
+  assert.ok(meldung().includes('Vorlage fehlt in der Bibliothek: Praxis/Team.png'));
+  assert.equal(eingaben.length, 0);
+  assert.equal(ST.cloudHolt, false);
+
+  bibServer = [a];
+  bibWarte = true;
+  const holt = $('#st-erstellen').click();
+  assert.equal(ST.cloudHolt, true);
+  assert.equal($('#st-erstellen').disabled, true);
+  await cloudAngebotHolen();
+  assert.equal(bibAufrufe.length, 3);
+  await chipKnopf('×').click();
+  bibWarte();
+  await holt;
+  assert.equal(ST.cloudHolt, false);
+  assert.equal(ST.cloudAngebot, null);
+  assert.equal($('#st-cloud-bestellen').hidden, true);
+  assert.equal(eingaben.length, 0);
+}
+
+({ formular: formularUndGrossansicht, ersatz: ersatzAngebot, original: ersatzOriginal,
+  mehrdeutig: mehrdeutigeBibliothekspfade, wiederholen: frischeBibliothek, spaeter: spaeteresAngebot })[szenario]()
+  .catch((err) => { console.error(err); failed(); });
+`, kontext);
+'''
+        r = subprocess.run([node, '-e', code, str(datei), szenario], capture_output=True, encoding='utf-8')
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_browser_strg_enter_und_angebot_verfall_ohne_bezahlte_nebenwirkung(self):
         node = shutil.which('node')
         if not node:
@@ -1904,7 +2910,8 @@ const elem = (name) => {
   if (!felder.has(name)) felder.set(name, { value: '', hidden: false, disabled: false, replaceChildren() {} });
   return felder.get(name);
 };
-const kontext = { $: elem, h: () => ({}), clearTimeout() {}, setTimeout() {}, console, assert };
+const document = { querySelector: () => ({ value: 'bild' }) };
+const kontext = { document, $: elem, h: () => ({}), clearTimeout() {}, setTimeout() {}, console, assert };
 vm.createContext(kontext);
 vm.runInContext(src.slice(0, grenze) + `
 const calls = [];
@@ -1976,7 +2983,8 @@ const elem = (name) => {
   if (!felder.has(name)) felder.set(name, { value: '', replaceChildren() {} });
   return felder.get(name);
 };
-const kontext = { $: elem, h: () => ({}), clearTimeout() {}, assert, console, failed: () => { process.exitCode = 1; } };
+const document = { querySelector: () => ({ value: 'bild' }) };
+const kontext = { document, $: elem, h: () => ({}), clearTimeout() {}, assert, console, failed: () => { process.exitCode = 1; } };
 vm.runInNewContext(src.slice(0, src.indexOf("document.addEventListener('keydown'")) + `
 const calls = [];
 const meldungen = [];
@@ -1996,7 +3004,7 @@ ST.stand = { einstellungen: { cloud_verfuegbar: true,
   cloud_modelle: [{ id: 'nano', sichtbar: true, arten: ['bild'] }] } };
 function angebot(id) {
   $('#st-prompt').value = 'Testbild';
-  return { id, ablauf: Date.now() / 1000 + 300, form: JSON.stringify(cloudFormDaten()), vorlagen: [],
+  return { id, ablauf: Date.now() / 1000 + 300, form: cloudFormSnapshot(), vorlagen: [],
     preis_art: 'fest', reservier_betrag: 18, usd_je_credit: .005 };
 }
 (async () => {

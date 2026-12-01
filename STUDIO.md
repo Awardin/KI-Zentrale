@@ -103,16 +103,27 @@ Die Tasten `1`–`5` löschen mit einem optionalen Grund: Hände, Gesicht, Schri
 Das Studio speichert den Grund nach erfolgreichem Löschen mit relativer Datei, UTC-Zeit und kompakten
 Modelldaten in `werkstatt\daten\studio_ausschuss.jsonl`.
 
-### Neues Bild über Cloud (kie.ai)
+### Bilder über Cloud (kie.ai)
 
 Unter **Cloud (kie.ai)** zuerst den Bestand einrichten und Cloud einschalten. Die Werkstatt zeigt an, ob sie den
 Schlüssel lesen kann. Dort lassen sich Guthaben, Verbrauch, Reservierungen und die Grenzen je Auftrag und Monat
 prüfen. Die Grenzen sind Schätzgrenzen. Das Guthaben bei kie.ai ist die harte Obergrenze.
 
-Ein neues Formular startet mit **Lokal (Qwen-Image 2.1)**. Für ein Bild über kie.ai unter **Rechnen mit** Nano Banana Pro
-oder GPT Image 2.6 wählen und **Angebot holen** anklicken. Strg+Enter holt ebenfalls das Angebot. Erst der Knopf mit
-dem Preis bzw. der Reservierung bestellt. Ein Angebot verfällt nach zehn Minuten oder bei einer Formularänderung.
-Diese beiden Profile rechnen je Bestellung ein neues Bild aus Text.
+Ein neues Formular startet mit **Lokal (Qwen-Image 2.1)**. Unter **Rechnen mit** stehen für **Neues Bild** Nano Banana Pro,
+Nano Banana 2.1, GPT Image 2.6 und Seedream 5.5 zur Wahl. Die ersten drei stehen auch für **Bearbeiten** zur Verfügung.
+Für **Bearbeiten** bis zu acht PNGs aus der Studio-Bibliothek über **Als Vorlage** übernehmen und das Ausgabeformat wählen.
+Vorlagen werden zu kie.ai hochgeladen und dort einige Tage gespeichert. Keine Patientenbilder. Fotos vorher im Studio
+als PNG ablegen.
+Das Studio prüft alle Vorlagen vor dem ersten Upload und sendet daraus neu gepackte PNGs ohne Metadaten.
+
+Mit **Anzahl** lassen sich je Bestellung ein bis vier Bilder anfordern. **Angebot holen** oder Strg+Enter zeigt die
+Schätzung für alle Bilder, die Reservierung und bei Bearbeitungen die gewählten Dateien. Erst der Knopf mit dem Preis
+bzw. der Reservierung bestellt. Ein Angebot verfällt nach zehn Minuten oder bei einer Formularänderung. Jedes Bild hat
+seinen eigenen Auftrag, seine eigene Buchung und seine eigene Ergebnisdatei.
+
+**Neue Variation** und **Identisch wiederholen** holen ein neues Angebot für ein Bild. **Mit Änderungen** übernimmt die
+Einstellungen und Vorlagen ins Formular. Fehlende Vorlagen werden vor dem Angebot gemeldet. Eine Cloud-Wiederholung
+kann ein anderes Bild ergeben.
 
 Die Cloud-Auftragsleiste zeigt den Versand und die Abrechnung. **Stand abfragen** und **Datei laden** holen einen
 bestehenden Auftrag nach. Bei unklarem Versand bleibt die Reservierung erhalten. Eine Preisabweichung sperrt weitere

@@ -6,7 +6,7 @@
 const ST = {
   sichtbar: false, stand: null, bib: null, bibStand: null, eingerichtet: false, projekteSchluessel: '',
   filter: { suche: '', projekt: '*', medium: 'alle', modell: '' },
-  cloud: null, cloudModell: '', cloudAngebot: null, cloudFormStand: 0,
+  cloud: null, cloudModell: '', cloudAngebot: null, cloudAnfrageForm: null, cloudFormStand: 0,
   auswaehlen: false, auswahl: new Set(), vorlagen: [], kacheln: new Map(), liste: [], detail: null, extra: {},
   modus: null, wahl: { bild: {}, video: {} }, referenz: { genau: 'match', ton: true }, gesicht: false,
   maske: null, vorschau: null, // Stelle verbessern: Markierung {pfad, breite, hoehe, rle, anteil} und ihr Vorschaubild
@@ -734,7 +734,7 @@ function formAnpassen() {
   $('#st-modell-stufe-feld').hidden = !modell;
   if (modell) modellStufenFuellen();
   $('#st-vorlagen-feld').hidden = !ROLLEN[art];
-  $('#st-format-feld').hidden = bearbeiten || weiter || modell;
+  $('#st-format-feld').hidden = !cloud && (bearbeiten || weiter || modell);
   $('#st-modus-feld').hidden = !weiter;
   $('#st-neu-feld').hidden = !weiter;
   $('#st-schnitt-feld').hidden = !weiter;
@@ -746,18 +746,20 @@ function formAnpassen() {
     $('#st-schnitt-anfang-text').textContent = rollen.length > 1 ? 'Clip danach: Anfang kürzen um (s)' : 'Anfang des Clips kürzen um (s)';
     weiterNeuFuellen();
   }
-  $('#st-groesse-feld').hidden = art !== 'bearbeiten';
+  $('#st-groesse-feld').hidden = cloud || art !== 'bearbeiten';
   $('#st-staerke-feld').hidden = !verbessern;
   $('#st-stelle-feld').hidden = !verbessern || !e.finden_verfuegbar;
   $('#st-qualitaet').closest('label').hidden = ohne || modell || cloud;
-  document.querySelector('.st-variation').hidden = ohne || cloud;
+  document.querySelector('.st-variation').hidden = ohne;
+  $('#st-zufall').closest('label').hidden = cloud;
+  $('#st-variation').hidden = cloud;
   $('#st-variation-tipp').hidden = cloud;
   // Beim Freistellen sagt man nur, was bleiben soll; die Anweisung an das Modell ist fest. Pose braucht keinen Text.
   $('#st-prompt-feld').hidden = freistellen || pose || modell;
   $('#st-sprech-zeile').hidden = !video;
   $('#st-sprech').hidden = szenen;
   $('#st-motiv-feld').hidden = !freistellen;
-  $('#st-details-feld').hidden = art !== 'bearbeiten' || !e.details_verfuegbar;
+  $('#st-details-feld').hidden = cloud || art !== 'bearbeiten' || !e.details_verfuegbar;
   const details = !$('#st-details-feld').hidden && $('#st-details').checked;
   $('#st-durchsichtig-feld').hidden = cloud || art !== 'bild' || !e.durchsichtig_verfuegbar;
   const freigestellt = !$('#st-durchsichtig-feld').hidden && $('#st-durchsichtig').checked;
@@ -773,7 +775,7 @@ function formAnpassen() {
   gesichtFormAnpassen(art);
   // Person tauschen (Stufe 3q): nur bei „Video mit Referenz“.
   $('#st-tauschen-feld').hidden = art !== 'video_referenz' || !e.tauschen_verfuegbar;
-  vorschlaegeZeichnen(art);
+  vorschlaegeZeichnen(cloud && art === 'bearbeiten' ? '' : art);
   $('#st-eigen').hidden = cloud || ausVorlage || weiter || formatWahl().value !== 'eigen';
   $('#st-laenge-feld').hidden = !video || weiter || szenen;
   $('#st-szenen-feld').hidden = !szenen;
@@ -784,7 +786,7 @@ function formAnpassen() {
   $('#st-prompt').placeholder = szenen ? PLATZHALTER.szenen : weiter ? PLATZHALTER.weiter : video ? PLATZHALTER.video
     : verbessern ? PLATZHALTER.verbessern : PLATZHALTER.bild;
   $('#st-variation').disabled = zufall;
-  $('#st-anzahl-feld').hidden = !zufall;
+  $('#st-anzahl-feld').hidden = !cloud && !zufall;
   $('#st-variation-tipp').textContent = video ? 'Gleiche Nummer und gleiche Einstellungen ergeben dasselbe Video.'
     : 'Gleiche Nummer und gleicher Text ergeben dasselbe Bild.';
   const schritte = +$('#st-qualitaet').value;
@@ -971,11 +973,15 @@ function projekteFuellen() {
 
 // ------------------------------------------------------------------ Vorlagen
 
+function bibliotheksEintrag(pfad, bib = ST.bib) {
+  return (bib?.eintraege || []).find((e) => e.pfad === pfad);
+}
+
 // Adresse, unter der die Werkstatt eine Vorlage zeigt: Bibliothek direkt, Bilder von außerhalb nur, wenn sie selbst
 // gewählt wurden oder das Studio-Bild `von` auf sie verweist (prüft der Dienst).
 function bildUrl(v, von) {
   if (v.art === 'bibliothek') {
-    const e = ST.bib?.eintraege.find((x) => x.pfad === v.pfad);
+    const e = bibliotheksEintrag(v.pfad);
     return e ? dateiUrl(e) : `/studio/datei?p=${encodeURIComponent(v.pfad)}`;
   }
   return `/studio/vorlage?p=${encodeURIComponent(v.pfad)}${von ? `&von=${encodeURIComponent(von)}` : ''}`;
@@ -1081,7 +1087,7 @@ function zuschnittHinweis(v, e) {
 }
 
 function vorlageChip(v) {
-  const e = v.art === 'bibliothek' ? ST.bib?.eintraege.find((x) => x.pfad === v.pfad) : null;
+  const e = v.art === 'bibliothek' ? bibliotheksEintrag(v.pfad) : null;
   let vorschau;
   if (e?.medium === 'video') {
     vorschau = h('video', { src: `${dateiUrl(e)}#t=0.5`, preload: 'metadata', 'aria-hidden': 'true' });
@@ -1095,7 +1101,8 @@ function vorlageChip(v) {
   // Beim Bearbeiten bestimmt die erste Vorlage Größe und Ausschnitt; jede andere lässt sich nach vorn holen.
   const gleiche = ST.vorlagen.filter((x) => x.rolle === v.rolle);
   const nachVorn = v.rolle === 'vorlage' && gleiche.indexOf(v) > 0 ? h('button', {
-    type: 'button', class: 'knopf knopf-klein knopf-symbol', title: 'Nach vorn: bestimmt Größe und Ausschnitt',
+    type: 'button', class: 'knopf knopf-klein knopf-symbol',
+    title: ST.cloudModell ? 'Als erste Vorlage verwenden' : 'Nach vorn: bestimmt Größe und Ausschnitt',
     'aria-label': 'Als erste Vorlage verwenden',
     onclick: () => { ST.vorlagen = [v, ...ST.vorlagen.filter((x) => x !== v)]; formAnpassen(); },
   }, '↑') : null;
@@ -1138,9 +1145,15 @@ function vorlagenZeichnen() {
     teile.push(vorlagenBereich('vorlage', 'Vorlage', 'ein Drehblatt (vier Ansichten nebeneinander) oder ein Bild des Gegenstands', 1,
       'Aus Datei …', 'oder in der Bibliothek „3D-Modell“'));
   } else if (art === 'bearbeiten') {
-    teile.push(vorlagenBereich('vorlage', 'Vorlagen', `bis zu ${e.max_vorlagen}, die erste bestimmt die Größe`, e.max_vorlagen,
-      'Aus Datei …', 'oder in der Bibliothek „Als Vorlage“'));
-    if (ST.vorlagen.filter((v) => v.rolle === 'vorlage').length > 1) {
+    const cloud = !!ST.cloudModell;
+    const max = cloudGewaehltesModell()?.max_vorlagen ?? e.max_vorlagen;
+    const anzahl = ST.vorlagen.filter((v) => v.rolle === 'vorlage').length;
+    teile.push(vorlagenBereich('vorlage', 'Vorlagen', `bis zu ${max}${cloud ? '' : ', die erste bestimmt die Größe'}`, max,
+      cloud ? null : 'Aus Datei …', cloud ? 'In der Bibliothek „Als Vorlage“ wählen.' : 'oder in der Bibliothek „Als Vorlage“'));
+    if (cloud) {
+      teile.push(h('p', { class: 'leise', text: 'Vorlagen werden zu kie.ai hochgeladen und dort einige Tage gespeichert. Keine Patientenbilder. Fotos vorher im Studio als PNG ablegen.' }));
+      if (anzahl > max) teile.push(h('p', { class: 'st-fehler', text: `Bitte Vorlagen entfernen. Dieses Modell erlaubt bis zu ${max}.` }));
+    } else if (anzahl > 1) {
       const poseTipp = e.pose_verfuegbar
         ? 'Eine fremde Haltung übernimmt Qwen verlässlich über ein Pose-Skelett (Art „Pose“, dann Vorschlag „Pose übernehmen“); direkt aus einem Foto nur manchmal.'
         : 'Eine fremde Pose übernimmt Qwen nur manchmal: dann Anzahl 4 wählen und die beste Variation behalten.';
@@ -1212,20 +1225,22 @@ function vorlageDazu(v, zielArt) {
     document.querySelector(`input[name="st-art"][value="${zielArt}"]`).checked = true;
     modusSetzen();
   }
-  const max = { vorlage: EIN().max_vorlagen, vorbild: maxVorbilder(), start: 1, ende: 1, bild: VID().max_referenzbilder,
+  const max = { vorlage: cloudGewaehltesModell()?.max_vorlagen ?? EIN().max_vorlagen,
+    vorbild: maxVorbilder(), start: 1, ende: 1, bild: VID().max_referenzbilder,
     clip: VID().max_clips }[v.rolle];
   if (['start', 'ende', 'original', 'ausgang', 'ziel'].includes(v.rolle) || (v.rolle === 'vorbild' && max === 1)) {
     ST.vorlagen = ST.vorlagen.filter((x) => x.rolle !== v.rolle);
   } else if (ST.vorlagen.some((x) => x.rolle === v.rolle && x.pfad === v.pfad)) {
     formAnpassen();
-    return;
+    return true;
   } else if (ST.vorlagen.filter((x) => x.rolle === v.rolle).length >= max) {
     stMelden(`Höchstens ${max} (${ROLLENNAME[v.rolle]}).`);
     formAnpassen();
-    return;
+    return false;
   }
   ST.vorlagen.push(v);
   formAnpassen();
+  return true;
 }
 
 async function dateiWaehlen(rolle, clips) {
@@ -1737,8 +1752,12 @@ function papierkorbFragen(pfade, danach, ausDetail = null) {
 // ------------------------------------------------------------------ Großansicht
 
 function vorlagenAus(i) {
-  return (i.vorlagen || []).map((v, n) => {
-    const pfad = typeof v === 'string' ? v : v.pfad;
+  const cloud = i.anbieter === 'kie.ai';
+  const vorlagen = i.vorlagen?.length ? i.vorlagen : (cloud ? i.cloud?.hochgeladen : null) || [];
+  return vorlagen.flatMap((v, n) => {
+    const roh = typeof v === 'string' ? v : v?.pfad;
+    if (typeof roh !== 'string' || !roh) return [];
+    const pfad = cloud ? roh.replaceAll('\\', '/') : roh;
     let rolle = typeof v === 'string' ? null : v.rolle;
     if (!rolle) {
       if (i.art === 'video_bild') rolle = n === 0 ? 'start' : 'ende';
@@ -1746,7 +1765,7 @@ function vorlagenAus(i) {
       else if (['verbessern', 'freistellen', 'pose'].includes(i.art)) rolle = 'original';
       else rolle = 'vorlage';
     }
-    return { art: istDateiPfad(pfad) ? 'datei' : 'bibliothek', pfad, rolle };
+    return { art: istDateiPfad(roh) ? 'datei' : 'bibliothek', pfad, rolle };
   });
 }
 
@@ -1927,6 +1946,7 @@ function poseAus(e) {
 
 // Ein Pose-Skelett als Bild 1 zum Bearbeiten, mit dem Vorschlag „Pose übernehmen“ (die Person kommt als Bild 2 dazu).
 function alsPoseVorlage(e) {
+  ST.cloudModell = '';
   document.querySelector('input[name="st-art"][value="bearbeiten"]').checked = true;
   modusSetzen();
   ST.vorlagen = [{ art: 'bibliothek', pfad: e.pfad, rolle: 'vorlage' },
@@ -1945,6 +1965,7 @@ function hochskalierenAus(e) {
     stMelden(`Das Bild ist schon ${etwaMP(Math.sqrt(pixel))} groß; größer rechnet das Studio nicht.`);
     return;
   }
+  ST.cloudModell = '';
   alsEinzige(e, 'bearbeiten', 'vorlage');
   $('#st-prompt').value = HOCHSKALIEREN;
   $('#st-details').checked = false; // bleibt nah am Original; für schwache Fotos gibt es „Foto auffrischen“
@@ -1952,10 +1973,10 @@ function hochskalierenAus(e) {
   formZeigen(`Bild übernommen, Größe ${etwaMP(stufe.wert)} im gleichen Seitenverhältnis. Gesichter zeichnet Qwen dabei leicht neu; dann „Erstellen“.`);
 }
 
-function formZeigen(text) {
+function formZeigen(text, ok = true) {
   $('#dialog').close();
   formAnpassen();
-  stMelden(text, true);
+  stMelden(text, ok);
   const p = stArt() === 'freistellen' ? $('#st-motiv') : $('#st-prompt');
   p.focus();
   p.setSelectionRange(p.value.length, p.value.length);
@@ -2078,8 +2099,9 @@ function zuVideo(e) {
 
 function verwenden(e, rolle, zielArt, text) {
   const bleiben = stArt() === 'video_szenen' && ['start', 'bild'].includes(rolle); // Szenenfolge: dort einsetzen
-  vorlageDazu({ art: 'bibliothek', pfad: e.pfad, rolle }, bleiben ? null : zielArt);
-  formZeigen(text);
+  const uebernommen = vorlageDazu({ art: 'bibliothek', pfad: e.pfad, rolle }, bleiben ? null : zielArt);
+  if (uebernommen) formZeigen(ST.cloudModell ? 'Vorlage übernommen. Beschreibe die Änderung und hole ein Angebot.' : text);
+  else $('#dialog').close();
 }
 
 function vorlagenText(i) {
@@ -2254,9 +2276,10 @@ function detailOeffnen(pfad) {
   let vorher = null;
   const vergleichbar = ['verbessern', 'freistellen', 'pose'].includes(i.art) || (i.art === 'bearbeiten' && i.groesse_von !== 'format');
   const o = !video && vergleichbar && i.herkunft === 'studio' ? vorlagenAus(i)[0] : null;
-  if (o && (o.art === 'datei' || ST.bib?.eintraege.some((x) => x.pfad === o.pfad))) {
+  const quelle = o?.art === 'bibliothek' && bibliotheksEintrag(o.pfad);
+  if (quelle || (o?.art === 'datei' && !cloud)) {
     const nachher = medium.src;
-    const vorherUrl = bildUrl(o, e.pfad);
+    const vorherUrl = quelle ? dateiUrl(quelle) : bildUrl(o, e.pfad);
     vorher = h('button', { type: 'button', id: 'st-vorher', class: 'knopf knopf-klein', 'aria-pressed': 'false',
       title: `Zwischen ${i.art === 'bearbeiten' ? 'Vorlage 1' : 'Original'} und Ergebnis wechseln (V)` }, 'Vorher zeigen');
     vorher.addEventListener('click', () => {
@@ -2317,14 +2340,16 @@ const CLOUD_ZUSTAND = {
   storniert: 'Storniert', unklar: 'Versand unklar',
 };
 const cloudCredits = (wert) => wert == null ? 'Credits unbekannt' : `${stZahl(wert)} Credits`;
-const cloudKaufmodelle = () => EIN()?.cloud_verfuegbar
-  ? EIN().cloud_modelle.filter((m) => m.arten.includes('bild') && m.sichtbar && !m.gesperrt) : [];
+const cloudKaufmodelle = (art = stArt()) => EIN()?.cloud_verfuegbar
+  ? EIN().cloud_modelle.filter((m) => m.arten.includes(art) && m.sichtbar && !m.gesperrt) : [];
 const cloudGewaehltesModell = () => cloudKaufmodelle().find((m) => m.id === ST.cloudModell);
 
 function cloudFormAnpassen(art) {
   if (!$('#st-rechnen-mit') || EIN()?.cloud_zustand == null) return false;
-  const modelle = art === 'bild' ? cloudKaufmodelle() : [];
-  if (art !== 'bild' && ST.cloudModell) {
+  const cloudArt = ['bild', 'bearbeiten'].includes(art);
+  const modelle = cloudArt ? cloudKaufmodelle(art) : [];
+  const auswahl = EIN().cloud_modelle.find((m) => m.id === ST.cloudModell);
+  if (ST.cloudModell && (!cloudArt || (auswahl && !auswahl.arten.includes(art)))) {
     ST.cloudModell = '';
     cloudAngebotVerwerfen();
   }
@@ -2334,12 +2359,12 @@ function cloudFormAnpassen(art) {
     wahl.replaceChildren(option('', 'Lokal (Qwen-Image 2.1)'), ...modelle.map((m) => option(m.id, m.name)));
     wahl.dataset.modelle = signatur;
   }
-  const modell = cloudGewaehltesModell();
+  const modell = modelle.find((m) => m.id === ST.cloudModell);
   if (ST.cloudModell && !modell && modelle.length && !Array.from(wahl.options).some((o) => o.value === ST.cloudModell)) {
     wahl.append(h('option', { value: ST.cloudModell, text: 'Cloud-Modell derzeit nicht verfügbar', disabled: true }));
   }
   wahl.value = ST.cloudModell;
-  $('#st-rechnen-mit-feld').hidden = art !== 'bild' || !EIN().cloud_verfuegbar;
+  $('#st-rechnen-mit-feld').hidden = !cloudArt || !EIN().cloud_verfuegbar;
   $('#st-cloud-lokal').hidden = !ST.cloudModell || !!modell;
   $('#st-cloud-stufe-feld').hidden = !modell;
   const stufe = $('#st-cloud-stufe');
@@ -2351,32 +2376,60 @@ function cloudFormAnpassen(art) {
   }
   const format = $('#st-format');
   for (const o of format.options) o.disabled = !!modell && !modell.formate.includes(o.value);
-  if (modell && format.selectedOptions[0]?.disabled) format.value = [...format.options].find((o) => !o.disabled)?.value || '';
+  if (modell && (!format.selectedOptions.length || format.selectedOptions[0].disabled)) {
+    format.value = [...format.options].find((o) => !o.disabled)?.value || '';
+  }
+  const anzahl = $('#st-anzahl');
+  const max = modell?.anzahl_max || 4;
+  for (const o of anzahl.options) o.disabled = +o.value > max;
+  if (+anzahl.value > max) anzahl.value = String(max);
   if (ST.cloudModell && !modell && ST.cloudAngebot && !ST.cloudAngebot.ersatz) cloudAngebotVerwerfen();
   return !!ST.cloudModell;
 }
 
 function cloudFormDaten() {
+  const art = stArt();
   const text = $('#st-prompt').value.trim();
   const auswahl = lookLesen(text);
   const gespeichert = ST.cloudVorbelegung?.text === text ? ST.cloudVorbelegung : null;
   const zusatz = gespeichert?.zusatz ?? (auswahl.erkannt ? text.slice(auswahl.basis.length).trim() : '');
   const prompt = gespeichert?.prompt ?? (auswahl.erkannt ? auswahl.basis : text);
-  return { aktion: 'angebot', art: 'bild', modell_id: ST.cloudModell, stufe: $('#st-cloud-stufe').value,
-    format: $('#st-format').value, projekt: $('#st-projekt').value, anzahl: 1, prompt, zusatz };
+  const daten = { aktion: 'angebot', art, modell_id: ST.cloudModell, stufe: $('#st-cloud-stufe').value,
+    format: $('#st-format').value, projekt: $('#st-projekt').value, anzahl: +$('#st-anzahl').value || 1, prompt, zusatz };
+  if (art === 'bearbeiten') daten.vorlagen = ST.vorlagen.filter((v) => v.rolle === 'vorlage').map(({ art, pfad }) => ({ art, pfad }));
+  return daten;
+}
+
+function cloudFormSnapshot() {
+  return JSON.stringify({
+    daten: cloudFormDaten(),
+    vorlagen: ST.vorlagen.map(({ art, pfad, rolle }) => ({ art, pfad, rolle })),
+    maske: ST.maske ? { pfad: ST.maske.pfad, rle: ST.maske.rle, anteil: ST.maske.anteil } : null,
+    szenen: ST.szenen,
+    referenz: ST.referenz,
+    rezept: ST.rezept,
+    gesicht: ST.gesicht,
+    weiterNeu: ST.weiterNeu,
+    werte: ['#st-motiv', '#st-stelle', '#st-staerke', '#st-groesse', '#st-qualitaet', '#st-laenge', '#st-modus',
+      '#st-neu', '#st-schnitt-ende', '#st-schnitt-anfang', '#st-breite', '#st-hoehe', '#st-variation', '#st-cfg',
+      '#st-negativ', '#st-modell-stufe', '#st-sprech-sprache'].map((id) => $(id).value),
+    schalter: ['#st-zufall', '#st-details', '#st-durchsichtig', '#st-unzensiert', '#st-ausformulieren',
+      '#st-realismus', '#st-gesicht', '#st-tauschen', '#st-pruefen'].map((id) => !!$(id).checked),
+  });
 }
 
 function cloudAngebotVerwerfen() {
   ST.cloudFormStand++;
   clearTimeout(ST.cloudFrist);
-  const warDa = !!ST.cloudAngebot;
+  const warDa = !!(ST.cloudAngebot || ST.cloudAnfrageForm);
   ST.cloudAngebot = null;
+  ST.cloudAnfrageForm = null;
   if (warDa) cloudAngebotZeichnen('Das Angebot ist verfallen. Bitte ein neues Angebot holen.');
 }
 
 function cloudAngebotAbgleichen() {
-  const form = ST.cloudAngebot?.form;
-  if (form && form !== JSON.stringify(cloudFormDaten())) cloudAngebotVerwerfen();
+  const form = ST.cloudAngebot?.form ?? ST.cloudAnfrageForm;
+  if (form && form !== cloudFormSnapshot()) cloudAngebotVerwerfen();
 }
 
 function cloudAngebotZeichnen(hinweis = '') {
@@ -2415,19 +2468,62 @@ function cloudAngebotZeichnen(hinweis = '') {
     : `Bestellen · ${cloudCredits(a.reservier_betrag)} reserviert (tatsächliche Kosten können höher liegen)`;
 }
 
-async function cloudAngebotHolen(ersatz = '') {
+const CLOUD_BIB_FEHLER = 'Die Bibliothek konnte nicht aktualisiert werden. Bitte die Vorlagen vor dem Angebot prüfen.';
+
+async function cloudVorlagenAbgleichen(vorlagen, bib) {
+  const offen = [];
+  for (const v of vorlagen) {
+    if (v.art !== 'bibliothek') return `Vorlage fehlt in der Bibliothek: ${v.pfad}. Bitte vor dem Angebot prüfen.`;
+    if (!bibliotheksEintrag(v.pfad, bib)) offen.push(v);
+  }
+  if (!offen.length) return '';
+  let aufgeloest;
+  try {
+    aufgeloest = (await cloudApi({ aktion: 'vorlagen_pruefen', pfade: offen.map((v) => v.pfad) }))?.pfade;
+  } catch {
+    return CLOUD_BIB_FEHLER;
+  }
+  for (const v of offen) {
+    const kanonisch = aufgeloest?.[v.pfad];
+    const e = kanonisch ? bibliotheksEintrag(kanonisch, bib) : undefined;
+    if (!e) return `Vorlage fehlt in der Bibliothek: ${v.pfad}. Bitte vor dem Angebot prüfen.`;
+    v.pfad = e.pfad;
+  }
+  return '';
+}
+
+async function cloudAngebotHolen(ersatz = '', frischeBib = null) {
   if (ST.cloudHolt || ST.cloudBestellt || ST.cloudBestellungOffen) return;
   const daten = ersatz ? { aktion: 'ersatz_angebot', id: ersatz } : cloudFormDaten();
+  if (daten.art === 'bearbeiten') {
+    const vorlagen = daten.vorlagen;
+    const max = cloudGewaehltesModell()?.max_vorlagen;
+    if (!vorlagen.length) return stMelden('Bitte mindestens eine PNG-Vorlage aus der Bibliothek wählen.');
+    if (vorlagen.some((v) => v.art !== 'bibliothek' || !/\.png$/i.test(v.pfad))) {
+      return stMelden('Für Cloud-Bearbeitung sind nur PNG-Vorlagen aus der Studio-Bibliothek erlaubt.');
+    }
+    if (vorlagen.length > max) return stMelden(`Bitte Vorlagen entfernen. Dieses Modell erlaubt bis zu ${max}.`);
+  }
   if (!ersatz && !daten.prompt) return stMelden('Bitte beschreiben, welches Bild entstehen soll.');
   cloudAngebotVerwerfen();
   const stand = ST.cloudFormStand;
+  const form = cloudFormSnapshot();
+  ST.cloudAnfrageForm = form;
   ST.cloudHolt = true;
   erstellenKnopf();
   cloudAngebotZeichnen('Angebot wird geholt …');
   try {
+    if (daten.art === 'bearbeiten') {
+      const bib = frischeBib ?? await stBibLaden(true);
+      if (stand !== ST.cloudFormStand) return;
+      if (!bib) return stMelden(CLOUD_BIB_FEHLER);
+      const fehler = await cloudVorlagenAbgleichen(daten.vorlagen, bib);
+      if (stand !== ST.cloudFormStand) return;
+      if (fehler) return stMelden(fehler);
+    }
     const angebot = await cloudApi(daten);
     if (stand !== ST.cloudFormStand) return;
-    ST.cloudAngebot = { ...angebot, ersatz, form: ersatz ? null : JSON.stringify(daten) };
+    ST.cloudAngebot = { ...angebot, ersatz, form };
     ST.cloudFrist = setTimeout(cloudAngebotVerwerfen, Math.max(0, angebot.ablauf * 1000 - Date.now()));
     stMelden('');
     if (ersatz) $('#st-cloud-angebot').scrollIntoView({ block: 'center' });
@@ -2435,6 +2531,7 @@ async function cloudAngebotHolen(ersatz = '') {
     if (stand === ST.cloudFormStand) stMelden(err.message);
   } finally {
     ST.cloudHolt = false;
+    ST.cloudAnfrageForm = null;
     cloudAngebotZeichnen(stand !== ST.cloudFormStand ? 'Die Eingaben haben sich geändert. Bitte ein neues Angebot holen.' : '');
     erstellenKnopf();
   }
@@ -2467,7 +2564,7 @@ async function cloudBestellen() {
       return;
     }
     cloudAngebotVerwerfen();
-    stMelden('Cloud-Auftrag bestellt.', true);
+    stMelden(res.auftraege.length === 1 ? 'Cloud-Auftrag bestellt.' : `${res.auftraege.length} Cloud-Aufträge bestellt.`, true);
     await stAktualisieren().catch((err) => stMelden(err.message));
   } catch (err) {
     ST.cloudBestellungOffen = err.netzfehler || err.status >= 500 ? id : null;
@@ -2482,10 +2579,17 @@ async function cloudBestellen() {
 
 async function cloudWiederFormular(e, angebotHolen) {
   const i = e.info;
+  const art = i.art;
+  if (!['bild', 'bearbeiten'].includes(art)) return;
   cloudAngebotVerwerfen();
-  document.querySelector('input[name="st-art"][value="bild"]').checked = true;
+  const stand = ST.cloudFormStand;
+  const vorBib = cloudFormSnapshot();
+  const bib = art === 'bearbeiten' ? await stBibLaden(true) : null;
+  if (stand !== ST.cloudFormStand || vorBib !== cloudFormSnapshot()) return;
+  document.querySelector(`input[name="st-art"][value="${art}"]`).checked = true;
   modusSetzen();
-  ST.vorlagen = [];
+  $('#st-anzahl').value = '1';
+  ST.vorlagen = art === 'bearbeiten' ? vorlagenAus(i) : [];
   ST.rezept = null;
   ST.cloudModell = i.cloud.modell_id;
   const text = [i.prompt, i.zusatz].filter(Boolean).join('\n\n');
@@ -2497,9 +2601,23 @@ async function cloudWiederFormular(e, angebotHolen) {
   setze('#st-cloud-stufe', i.cloud.stufe, cloudGewaehltesModell()?.standard || '');
   const verfuegbar = !!cloudGewaehltesModell();
   const hinweis = 'Cloud-Modelle liefern bei Wiederholung ein anderes Bild.';
-  formZeigen(verfuegbar ? hinweis : 'Dieses Cloud-Modell ist derzeit nicht verfügbar.');
+  if (art === 'bearbeiten') {
+    if (!bib) return formZeigen(CLOUD_BIB_FEHLER, false);
+    const erwartet = Math.max(1, i.vorlagen?.length || 0, i.cloud.hochgeladen?.length || 0);
+    if (ST.vorlagen.length < erwartet) {
+      return formZeigen('Gespeicherte Bibliothekspfade fehlen. Bitte die PNG-Vorlagen vor dem Angebot neu wählen.', false);
+    }
+    const geprueft = ST.vorlagen.map((v) => ({ ...v }));
+    const nachForm = cloudFormSnapshot();
+    const fehler = await cloudVorlagenAbgleichen(geprueft, bib);
+    if (stand !== ST.cloudFormStand || nachForm !== cloudFormSnapshot()) return;
+    if (fehler) return formZeigen(fehler, false);
+    ST.vorlagen = geprueft;
+    vorlagenZeichnen();
+  }
+  formZeigen(verfuegbar ? hinweis : 'Dieses Cloud-Modell ist derzeit nicht verfügbar.', verfuegbar);
   if (verfuegbar && angebotHolen) {
-    await cloudAngebotHolen();
+    await cloudAngebotHolen('', bib);
     if (ST.cloudAngebot) stMelden(hinweis, true);
   }
 }
@@ -2684,9 +2802,12 @@ document.addEventListener('keydown', (ev) => {
 
 async function stBibLaden(neu = false) {
   try {
-    ST.bib = await api(`/api/studio/bibliothek${neu ? '?neu=1' : ''}`);
-    ST.bibStand = ST.bib.stand;
-  } catch { /* nächster Versuch beim nächsten Durchlauf */ }
+    const bib = await api(`/api/studio/bibliothek${neu ? '?neu=1' : ''}`);
+    if (!Array.isArray(bib?.eintraege)) return null;
+    ST.bib = bib;
+    ST.bibStand = bib.stand;
+    return bib;
+  } catch { return null; }
 }
 
 async function stAktualisieren() {
@@ -2795,7 +2916,7 @@ $('#st-prompt').addEventListener('input', looksAktualisieren);
 for (const id of ['#st-prompt', '#st-variation', '#st-negativ']) $(id).addEventListener('input', formMerken);
 // Beim Freistellen entscheidet der Text über das Verfahren (leer: schnell), also auch über Qualität und Zeitschätzung.
 $('#st-motiv').addEventListener('input', formAnpassen);
-$('#st-stelle').addEventListener('input', erstellenKnopf);
+$('#st-stelle').addEventListener('input', () => { erstellenKnopf(); cloudAngebotAbgleichen(); });
 for (const id of ['#st-motiv', '#st-stelle']) $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); erstellen(); } });
 $('#st-suche').addEventListener('input', () => { ST.filter.suche = $('#st-suche').value; rasterZeichnen(); });
 $('#st-filter-projekt').addEventListener('change', () => { ST.filter.projekt = $('#st-filter-projekt').value; formMerken(); rasterZeichnen(); });

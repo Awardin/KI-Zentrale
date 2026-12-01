@@ -5056,6 +5056,31 @@ Starttermin, keine Zahlen und keine Heilaussagen. Am Studio wurde dafür nichts 
   offen. Erfolgreich: 74 Cloud-Tests, 646 Werkstatt-Tests (12 abhängigkeitsbedingt übersprungen), 223 Zentrale-Tests,
   JavaScript-Syntaxcheck, Headless-Edge-E2E und Adversarial Diff-Review durch Astra `xhigh` (`VERDICT: APPROVED`).
 
+## Studio-Cloud S3b gebaut (01.12.2026)
+
+- Cloud-Bearbeitung mit bis zu acht Studio-PNGs für GPT Image 2.6, Nano Banana Pro und Nano Banana 2.1.
+  Seedream 5.5 ergänzt die Auswahl für neue Bilder. Anzahl 1–4 gilt für neue Bilder und Bearbeitungen. Eine
+  Bestellung legt alle Aufträge und Einzelreservierungen in einer Transaktion an. Das SQLite-Schema bleibt auf Version 1.
+- Der Arbeiter liest Vorlagen über Windows-Dateihandles und prüft den vollständigen Vorlagensatz vor dem ersten
+  Upload. Geänderte Vorlagen führen zur Stornierung und Freigabe. Begleitdateien enthalten relative Bibliothekspfade,
+  die auch beim Vergleich mit dem Original und beim Wiederholen verfügbar sind.
+- Review-Runde 2: Angebote und Uploads prüfen die Bibliotheksregeln auch am geöffneten Handle. Gespeicherte Pfade
+  verwenden die NTFS-Schreibweise. Nach einem Uploadfehler wird bei SQLite-Sperren nur die Speicherung wiederholt.
+  Eindeutige Upload-Ablehnungen beenden den Auftrag und geben die Reservierung frei. Ersatz-Angebote verfallen bei
+  Formularänderungen. Wiederholungen prüfen einen frischen Bibliotheksstand. Die lesende Bestellprüfung berücksichtigt
+  bei offenen Angeboten Profil, Revision, Modellsperre und Cloud-Bereitschaft.
+- Schlusskorrektur: Die Upload-Vorabfrage und der Fehlerhandler des Arbeiters wiederholen belegte SQLite-Schritte.
+  Ein abgebrochener HTTP-Fehlertext lässt eindeutige Upload-Ablehnungen erkennen und hält bei unklarer Bestellung
+  die Reservierung. Der Angebotsabgleich erfasst Vorlagen aller Rollen, Szenenfolge-Einträge und sämtliche Formularfelder.
+  Die Bibliothek prüft exakte Pfade direkt, löst abweichende Schreibweisen serverseitig über das Windows-Dateihandle
+  (`vorlagen_pruefen`, NTFS trennt `ß` und `ss`) gegen den frischen Bibliotheksstand auf und lehnt fehlende Vorlagen vor
+  einem Angebot ab.
+- Prüfung mit lokalen Nachbauten, Headless-Edge-E2E und Node-Formulartests erfolgreich. Cloud 100 Tests (1 übersprungen),
+  Werkstatt 672 Tests (13 übersprungen), Zentrale 223 Tests, Adversarial Diff-Review durch Astra `xhigh` (`VERDICT: APPROVED`).
+  JavaScript-Syntax und Git-Diff geprüft. Windows verweigerte dem
+  Testprozess das Anlegen eines Datei-Symlinks. Der Austausch eines Projektordners gegen eine echte Junction beim
+  Öffnen des Handles und die Ablehnung eines simulierten Reparse-Attributs wurden geprüft.
+
 ## Offen
 
 - **Flash-Next auf zwei RTX 3090: bessere Möglichkeiten? (Recherche 24.11.2026, nichts geändert):** Anlass: Video

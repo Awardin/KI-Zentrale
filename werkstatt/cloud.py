@@ -32,6 +32,7 @@ PNG = b'\x89PNG\r\n\x1a\n'
 KENNUNG = re.compile(r'[A-Za-z0-9_-]{1,128}\Z')
 ARTEN = {'bild': 'Bild', 'bearbeiten': 'Bearbeitet', 'video_text': 'Video', 'video_bild': 'Video'}
 CLOUD_DATEINAME = re.compile(r'(?:Bild|Bearbeitet|Video)-c_[a-z0-9]+_\d+(?:_\d+)*\.(?:png|jpg|webp|mp4|mov)\Z', re.I)
+UPLOAD_ABLEHNUNGEN = {401: 'schluessel_abgelehnt', 402: 'guthaben', 413: 'vorlage', 422: 'parameter'}
 KONFLIKTE = {
     'nicht_eingerichtet': 'Cloud bitte zuerst einrichten.',
     'datenbank_fehler': 'Der Cloud-Bestand ist nicht verfügbar. Bestellungen sind gesperrt.',
@@ -517,7 +518,11 @@ class Kie:
                 status, inhalt = antwort.status, antwort.read(MB + 1)
         except HTTPError as ex:
             with ex:
-                status, inhalt = ex.code, ex.read(MB + 1)
+                status = ex.code
+                try:
+                    inhalt = ex.read(MB + 1)
+                except (OSError, http.client.HTTPException):
+                    inhalt = b''
         if len(inhalt) <= MB:
             try:
                 d = json.loads(inhalt, parse_float=Decimal)
@@ -593,11 +598,20 @@ class Kie:
                 f'--{trenn}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
                 'Content-Type: image/png\r\n\r\n').encode()
         key = self.schluessel()
-        status, d = self._anfrage(self.cfg['upload_url'], kopf + png + f'\r\n--{trenn}--\r\n'.encode(),
-                                  f'multipart/form-data; boundary={trenn}', schluessel=key)
+        if not key:
+            raise CloudFehler('schluessel_fehlt')
+        try:
+            status, d = self._anfrage(self.cfg['upload_url'], kopf + png + f'\r\n--{trenn}--\r\n'.encode(),
+                                      f'multipart/form-data; boundary={trenn}', schluessel=key)
+        except (OSError, http.client.HTTPException, ValueError):
+            raise CloudFehler('netz') from None
+        code = d.get('code')
+        ablehnung = code if status == 200 else status
+        if type(ablehnung) is int and ablehnung in UPLOAD_ABLEHNUNGEN:
+            raise CloudFehler(UPLOAD_ABLEHNUNGEN[ablehnung])
         info = d.get('data')
         url = (info.get('downloadUrl') or info.get('fileUrl')) if isinstance(info, dict) else None
-        if status != 200 or d.get('code') != 200 or not isinstance(url, str) or key in url:
+        if status != 200 or code != 200 or not isinstance(url, str) or key in url:
             raise CloudFehler('netz')
         _https(url)
         return url
@@ -996,6 +1010,7 @@ class Cloud:
                                  geprueft=s['geprueft']['datum'])
                 stufen.append(stufe)
             ausgabe.append(dict(id=p['id'], name=p['name'], arten=list(p['arten']), formate=list(p['formate']),
+                                max_vorlagen=p['max_vorlagen'], anzahl_max=p['anzahl_max'],
                                 sichtbar=bool(status['sichtbar']), gesperrt=bool(status['gesperrt']),
                                 standard=standard, stufen=stufen))
         return ausgabe
@@ -1035,21 +1050,58 @@ class Cloud:
             pass
         raise CloudFehler('pfad')
 
-    def _vorlage_pfad(self, rel):
-        if (not isinstance(rel, str) or not rel.lower().endswith('.png') or os.path.isabs(rel)
-                or ':' in rel or any(t in ('.', '..', '') for t in re.split(r'[/\\]', rel))):
+    @staticmethod
+    def _bibliotheks_png(rel):
+        teile = rel.split('/')
+        if (len(teile) not in (1, 2) or any(t in ('.', '..', '') for t in teile)
+                or teile[-1].startswith(('.', '_')) or not teile[-1].lower().endswith('.png')
+                or (len(teile) == 2 and teile[0].startswith(('.', '_')))):
             raise CloudFehler('vorlage')
-        return self._sicher(os.path.join(self.wurzel, rel), unterordner=True)
+
+    def _vorlage_pfad(self, rel):
+        if not isinstance(rel, str) or os.path.isabs(rel) or re.search(r'[<>:"|?*\x00-\x1f]', rel):
+            raise CloudFehler('vorlage')
+        rel = rel.replace('\\', '/')
+        self._bibliotheks_png(rel)
+        return self._datei_pfad(os.path.join(self.wurzel, rel))
 
     def _vorlage_lesen(self, pfad, grenze):
         try:
-            with open(pfad, 'rb') as f:
-                daten = f.read(grenze + 1)
+            with self._datei_handle(pfad) as datei:
+                if datei is None:
+                    raise CloudFehler('vorlage')
+                rel = self._kanonische_vorlage(datei.finaler_pfad())
+                daten = datei.lesen(grenze + 1)
         except OSError:
             raise CloudFehler('vorlage') from None
         if not daten or len(daten) > grenze:
             raise CloudFehler('vorlage')
-        return daten
+        return daten, rel
+
+    def _kanonische_vorlage(self, real):
+        rel = os.path.relpath(real, self.reale_wurzel).replace(os.sep, '/')
+        self._bibliotheks_png(rel)
+        # Auch ein sichtbarer Zielordner der internen Gesichtsablage fehlt in Studio._ordner().
+        gesicht = os.path.realpath(os.path.join(self.reale_wurzel, '_gesicht'))
+        if '/' in rel and Path(real).is_relative_to(gesicht):
+            raise CloudFehler('vorlage')
+        return rel
+
+    def vorlagen_pruefen(self, pfade):
+        if self._defekt:
+            raise CloudFehler('datenbank_fehler')
+        if not isinstance(pfade, list) or not 1 <= len(pfade) <= 64:
+            raise ValueError
+        aus = {}
+        for roh in pfade:
+            if not isinstance(roh, str) or len(roh) > 400 or '\0' in roh:
+                raise ValueError
+            try:
+                with self._datei_handle(self._vorlage_pfad(roh)) as datei:
+                    aus[roh] = self._kanonische_vorlage(datei.finaler_pfad()) if datei is not None else None
+            except (CloudFehler, OSError):
+                aus[roh] = None
+        return {'pfade': aus}
 
     def _vorlagen(self, roh, p, art):
         if not isinstance(roh, list) or len(roh) > (0 if art in ('bild', 'video_text') else p['max_vorlagen']):
@@ -1061,10 +1113,11 @@ class Cloud:
             if not isinstance(v, dict) or v.get('art') != 'bibliothek':
                 raise CloudFehler('vorlage')
             pfad = self._vorlage_pfad(v.get('pfad'))
-            daten = self._vorlage_lesen(pfad, min(rest, self.cfg['vorlage_max_mb'] * MB))
+            daten, rel = self._vorlage_lesen(pfad, min(rest, self.cfg['vorlage_max_mb'] * MB))
             png_bereinigen(daten)
             rest -= len(daten)
-            vorlagen.append(dict(rel=v['pfad'], pfad=pfad, name=os.path.basename(pfad),
+            vorlagen.append(dict(rel=rel, pfad=os.path.normpath(os.path.join(self.reale_wurzel, rel)),
+                                 name=rel.rsplit('/', 1)[-1],
                                  groesse=len(daten), sha256=hashlib.sha256(daten).hexdigest()))
         return vorlagen
 
@@ -1072,10 +1125,9 @@ class Cloud:
         ausgewaehlt = []
         for v in vorlagen:
             pfad = self._vorlage_pfad(v['rel'])
-            if os.path.normcase(pfad) != os.path.normcase(v['pfad']):
-                raise CloudFehler('vorlage')
-            daten = self._vorlage_lesen(pfad, v['groesse'])
-            if len(daten) != v['groesse'] or hashlib.sha256(daten).hexdigest() != v['sha256']:
+            daten, rel = self._vorlage_lesen(pfad, v['groesse'])
+            if (os.path.normcase(os.path.join(self.reale_wurzel, rel)) != os.path.normcase(v['pfad'])
+                    or len(daten) != v['groesse'] or hashlib.sha256(daten).hexdigest() != v['sha256']):
                 raise CloudFehler('vorlage')
             ausgewaehlt.append(png_bereinigen(daten))
         return ausgewaehlt
@@ -1154,7 +1206,12 @@ class Cloud:
             auftragsgrenze = db.execute('SELECT grenze_auftrag FROM einstellungen').fetchone()[0]
             andere = db.execute(AUFTRAG + " WHERE a.unbestaetigt=1 OR a.zustand='unklar'").fetchall()
             vergleich = ('modell_id', 'art', 'eingabe')
-            wiederholung = any(all(alt.get(k) == d[k] for k in vergleich) for alt in (json.loads(a['daten']) for a in andere))
+            pruefsummen = [v['sha256'] for v in d['vorlagen']]
+            wiederholung = any(
+                all(alt.get(k) == d[k] for k in vergleich)
+                and [v['sha256'] for v in alt.get('vorlagen', [])] == pruefsummen
+                for alt in (json.loads(a['daten']) for a in andere)
+            )
         if d['reservier_betrag'] * d['anzahl'] <= min(rest, auftragsgrenze):
             self._guthaben_aktualisieren()
         return dict(id=angebot, ablauf=ablauf, modell=d['modell'], anzahl=d['anzahl'],
@@ -1206,9 +1263,14 @@ class Cloud:
     def angebot_stand(self, angebot_id):
         with self._db() as db:
             ids = [r[0] for r in db.execute('SELECT id FROM auftraege WHERE angebot=? ORDER BY position', (angebot_id,))]
-            o = db.execute('SELECT ablauf, entwertet FROM angebote WHERE id=?', (angebot_id,)).fetchone()
-            return {'bestellt': bool(ids), 'auftraege': ids,
-                    'gueltig': bool(not ids and o and not o['entwertet'] and o['ablauf'] > self.uhr())}
+            if ids:
+                return {'bestellt': True, 'auftraege': ids, 'gueltig': False}
+            o = db.execute('SELECT ablauf, entwertet, revision, daten FROM angebote WHERE id=?', (angebot_id,)).fetchone()
+            gueltig = False
+            if o and not o['entwertet'] and o['ablauf'] > self.uhr() and self._zustand(db) == 'bereit':
+                p, stufe = self._profil(json.loads(o['daten']))
+                gueltig = bool(stufe and p['revision'] == o['revision'] and not self._modellstatus(db, p['id'])['gesperrt'])
+            return {'bestellt': False, 'auftraege': [], 'gueltig': gueltig}
 
     def _guthaben_aktualisieren(self, *, direkt=False):
         wert, zeit = self._guthaben
@@ -1311,6 +1373,10 @@ class Cloud:
 
     def _stornieren(self, db, aid, meldung=None):
         db.execute("UPDATE auftraege SET zustand='storniert', meldung=? WHERE id=?", (meldung, aid))
+        self._buchung_freigeben(db, aid)
+
+    @staticmethod
+    def _buchung_freigeben(db, aid):
         db.execute("UPDATE buchungen SET zustand='frei', betrag=0, quelle='frei' WHERE auftrag_id=?", (aid,))
 
     def _versand_pruefen(self, db, a, d, monat):
@@ -1403,6 +1469,8 @@ class Cloud:
                     antwort = self.bestellen(_id(d.get('angebot_id')))
                 elif aktion == 'angebot_stand':
                     antwort = self.angebot_stand(_id(d.get('angebot_id')))
+                elif aktion == 'vorlagen_pruefen':
+                    antwort = self.vorlagen_pruefen(d.get('pfade'))
                 elif aktion == 'zuordnen':
                     antwort = self._zuordnen(_id(d.get('id')), _id(d.get('task_id')))
                 elif aktion == 'einrichten':
@@ -1505,6 +1573,18 @@ class Cloud:
             else:
                 db.execute("UPDATE auftraege SET zustand='unklar', meldung='unklar' WHERE id=?", (aid,))
 
+    def _versand_ohne_bestellung(self, aid, erwartet, zustand, meldung):
+        with self._db(True) as db:
+            naechste = self.uhr() + 30 if zustand == 'wartet' else 0
+            geaendert = db.execute("""UPDATE auftraege SET zustand=?, meldung=?, naechste=?
+                WHERE id=? AND zustand=?""", (zustand, meldung, naechste, aid, erwartet)).rowcount
+            if geaendert and zustand != 'wartet':
+                self._buchung_freigeben(db, aid)
+
+    def _upload_noch_bereit(self, aid, erwartet):
+        with self._db() as db:
+            return self._auftrag(db, aid)['zustand'] == erwartet and self._zustand(db) == 'bereit'
+
     def _senden(self, a, d):
         aid = a['id']
         erwartet = 'wartet'
@@ -1517,27 +1597,29 @@ class Cloud:
             try:
                 vorlagen = self._upload_bytes(d['vorlagen'])
             except CloudFehler:
-                with self._db(True) as db:
-                    if self._auftrag(db, aid)['zustand'] == erwartet:
-                        self._stornieren(db, aid, 'vorlage')
+                self._nach_db_sperre(self._versand_ohne_bestellung, aid, erwartet, 'storniert', 'vorlage')
                 return
         else:
             vorlagen = []
         eingabe = dict(d['eingabe'])
         uploads = []
+        meldung = 'netz'
         for position, png in enumerate(vorlagen, 1):
+            if not self._nach_db_sperre(self._upload_noch_bereit, aid, erwartet):
+                break
             try:
-                with self._db() as db:
-                    if self._auftrag(db, aid)['zustand'] != erwartet or self._zustand(db) != 'bereit':
-                        break
                 uploads.append(self.netz.hochladen(png, position))
-            except NETZFEHLER:
+            except NETZFEHLER as ex:
+                if isinstance(ex, CloudFehler) and ex.code in UPLOAD_ABLEHNUNGEN.values():
+                    self._nach_db_sperre(self._versand_ohne_bestellung, aid, erwartet, 'fehler', ex.code)
+                    return
+                if isinstance(ex, CloudFehler) and ex.code == 'schluessel_fehlt':
+                    meldung = ex.code
                 break
         key = self.netz.schluessel()
         if not key or len(uploads) != len(vorlagen):
-            with self._db(True) as db:
-                db.execute("""UPDATE auftraege SET zustand='wartet', meldung=?, naechste=?
-                    WHERE id=? AND zustand=?""", ('netz' if key else 'schluessel_fehlt', self.uhr() + 30, aid, erwartet))
+            self._nach_db_sperre(self._versand_ohne_bestellung, aid, erwartet, 'wartet',
+                                 meldung if key else 'schluessel_fehlt')
             return
         if uploads:
             if d['vorlagen_feld']:
@@ -1606,6 +1688,14 @@ class Cloud:
             AND zustand IN ('hochladen','senden','laeuft','laden')""", (ohne,)).fetchone()[0]
         return belegt >= self.gleichzeitig
 
+    def _arbeiter_fehler_zustand(self, aid):
+        with self._db(True) as db:
+            db.execute("UPDATE auftraege SET zustand='unklar', meldung='unklar' WHERE id=? AND zustand='senden'", (aid,))
+            db.execute("UPDATE auftraege SET zustand='wartet', meldung='netz' WHERE id=? AND zustand='hochladen'", (aid,))
+            db.execute("UPDATE auftraege SET zustand='abholen', meldung='abholen' WHERE id=? AND zustand='laden'", (aid,))
+            db.execute("""UPDATE auftraege SET naechste=? WHERE id=? AND zustand IN ('laeuft','wartet')""",
+                       (self.uhr() + 30, aid))
+
     def _schritt(self):
         with self._mutex:
             if self._wiederanlauf_offen:
@@ -1633,14 +1723,7 @@ class Cloud:
             raise
         except Exception as ex:
             self.log(f'Studio Cloud: arbeiter_fehler ({type(ex).__name__})')
-            with self._db(True) as db:
-                aid = a['id']
-                db.execute("UPDATE auftraege SET zustand='unklar', meldung='unklar' WHERE id=? AND zustand='senden'", (aid,))
-                db.execute("""UPDATE auftraege SET zustand='wartet', meldung='netz', naechste=?
-                    WHERE id=? AND zustand='hochladen'""", (self.uhr() + 30, aid))
-                db.execute("UPDATE auftraege SET zustand='abholen', meldung='abholen' WHERE id=? AND zustand='laden'", (aid,))
-                db.execute("""UPDATE auftraege SET naechste=? WHERE id=? AND zustand IN ('laeuft','wartet')""",
-                           (self.uhr() + 30, aid))
+            self._nach_db_sperre(self._arbeiter_fehler_zustand, a['id'])
         finally:
             with self._mutex:
                 self._aktiv.discard(a['id'])
@@ -1770,13 +1853,15 @@ class Cloud:
     def _meta(self, a, f, pfad):
         d = json.loads(a['daten'])
         credits = _anzeige(a['betrag'])
+        uploads = [dict(pfad=v['rel'].replace('\\', '/'), name=v['name'], sha256=v['sha256']) for v in d['vorlagen']]
         return dict(format='werkstatt-studio/1', herkunft='studio', anbieter='kie.ai', art=d['art'],
                     prompt=d['prompt'], zusatz=d['zusatz'], modell=d['modell'], auftrag=a['id'],
                     datei=os.path.basename(pfad), erstellt=datetime.fromtimestamp(a['erstellt']).isoformat(timespec='seconds'),
                     projekt=os.path.dirname(self._rel(pfad)), bildformat=d['format'], kosten_usd=credits * self.cfg['usd_je_credit'],
+                    vorlagen=[dict(art='bibliothek', pfad=v['pfad'], rolle='vorlage') for v in uploads],
                     cloud=dict(modell_id=d['modell_id'], modell=d['modell'], revision=d['revision'], stufe=d['stufe'],
                                task_id=a['task_id'], credits=credits, credits_quelle=a['quelle'], position=f['position'],
-                               hochgeladen=[dict(name=v['name'], sha256=v['sha256']) for v in d['vorlagen']]))
+                               hochgeladen=uploads))
 
     def _meta_datei(self, f, pfad, *, ordner=None):
         with self._db() as db:

@@ -397,3 +397,22 @@ Alle fünf Ein-Zeilen-Fixes wörtlich in `SPEC-studio-cloud.md` übernommen (C4 
 ### Schlussurteil Runde 5 (`01a2316f-6d20-7213-9364-104a28aa3823`)
 > Gemini, die drei P1-Befunde aus Runde 4 sind im aktuellen Worktree geschlossen. [...]
 > `VERDICT: APPROVED`
+
+
+---
+
+## Implementierung & Adversarial Diff-Review Cloud-Scheibe S3b (01.12.2026)
+
+- **Builder:** Codex Sol (`gpt-6.2-sol`, `xhigh`, `workspace-write`, Thread `01a231cb-241f-7020-9848-6600490bf113`) in `C:\Worktrees\ki-zentrale-cloud-s3b` + Schlussfeinschliff durch Head-KI (Gemini) sowie Skill-CLI-Erweiterung (`--vorlage`, `--anzahl`, `cloud-stand`) in `C:\Workstation\Skills\aktiv\bild-video-studio`.
+- **Diff-Reviewer:** Codex Astra (`gpt-6.2-astra`, `xhigh`, `read-only`, Thread `01a231d9-65e4-7ec3-8b75-57a25ddbef54`, Runden 1–4).
+
+### Geschlossene Befunde aus dem Diff-Review (Runden 1–4)
+1. **Vorlagenprüfung über Windows-Handles (`_vorlage_lesen`, `_kanonische_vorlage`, `_upload_bytes`):** Sowohl beim Angebot als auch vor dem ersten Upload öffnet `cloud.py` jede Vorlage über `_datei_handle` (`CreateFileW` ohne Symlink-Verfolgung + `GetFinalPathNameByHandleW`), erzwingt Bibliotheksregeln auch auf dem aufgelösten Pfad (inkl. Ausschluss von `_gesicht`), prüft den gesamten Satz vor dem ersten Upload im Speicher auf unveränderte Größe, Pfadidentität und SHA-256 und storniert bei Abweichung mit Reservierungsfreigabe.
+2. **Upload-Fehlerbehandlung & `SQLITE_BUSY`-Festigkeit:** Nach einem gescheiterten oder abgelehnten Upload wird in `_schicken` ausschließlich die lokale Zustands- und Buchungsspeicherung (`_versand_ohne_bestellung`) über `_nach_db_sperre` wiederholt (kein erneuter Netz-Upload); ebenso wiederholen die Upload-Vorabfrage (`_upload_vorrat`) und `_arbeiter_fehler_zustand` belegte SQLite-Schritte lokal. Eindeutige HTTP-4xx-Uploadablehnungen stornieren den Auftrag und geben die Reservierung frei; unvollständige HTTP-Antworten (`IncompleteRead`) halten bei unklarer Bestellung die Reservierung.
+3. **Lesende Angebotsprüfung (`angebot_stand`):** Berücksichtigt für unbestellte Angebote neben Ablauf und `entwertet` auch `cloud_zustand == 'bereit'`, Modell- und Stufenverfügbarkeit, Profil-`revision` (wird bei jeder Profiländerung hochgezählt) und Modellsperre.
+4. **Windows-NTFS-Pfadauflösung statt JS-Case-Folding (`vorlagen_pruefen`):** Exakte Bibliothekstreffer in einem frisch geladenen `GET /api/studio/bibliothek?neu=1`-Bestand haben Vorrang; nur abweichende Schreibweisen fragen `vorlagen_pruefen` am Server ab, wo NTFS `Maße.png` und `Masse.png` sauber trennt (kein JS-`.toUpperCase()`-Kollisionsfehler). Gelöschte Vorlagen melden vor jedem Angebotsabruf zuverlässig `Vorlage fehlt in der Bibliothek`.
+5. **Vollständiger Formular- und Szenen-Abgleich (`cloudFormSnapshot`, `cloudWiederFormular`):** `cloudFormSnapshot()` erfasst neben `cloudFormDaten()` auch Vorlagen aller Rollen (`original`, `vorbild`, `start`, `ende`, `bild`, `clip`, `ausgang`, `ziel`), `ST.maske`, `ST.szenen`, `ST.referenz`, `ST.rezept`, `ST.gesicht`, `ST.weiterNeu` sowie sämtliche `#st-*`-Werte und Schalter, sodass Änderungen (auch während `ersatz_angebot`, Bibliotheksabruf oder Pfadauflösung) laufende und angezeigte Angebote sofort entwerten bzw. eine laufende Formularübernahme abbrechen.
+
+### Schlussurteil Runde 4 (`01a231d9-65e4-7ec3-8b75-57a25ddbef54`)
+> Beide P1-Befunde aus Runde 3 sind geschlossen. Im aktuellen Diff gegen `main` (`b66709c`) habe ich keinen offenen P0- oder P1-Befund gefunden. [...]
+> `VERDICT: APPROVED`
