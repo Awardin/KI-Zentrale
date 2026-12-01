@@ -53,6 +53,7 @@
   "eintraege": [
     {
       "id": "ninfer",
+      "ausgeblendet": true,
       "art": "ninfer",
       "gruppe": "Sprachmodelle",
       "name": "Qwen3.8 27B · NInfer 1",
@@ -101,6 +102,7 @@
     },
     {
       "id": "ninfer-2",
+      "ausgeblendet": true,
       "art": "ninfer",
       "gruppe": "Sprachmodelle",
       "name": "Qwen3.8 27B · NInfer 2",
@@ -149,6 +151,7 @@
     },
     {
       "id": "ornith-q5",
+      "ausgeblendet": true,
       "art": "ollama",
       "gruppe": "Sprachmodelle",
       "name": "Ornith 1.5 · Q5",
@@ -167,6 +170,7 @@
     },
     {
       "id": "ornith-q6",
+      "ausgeblendet": true,
       "art": "ollama",
       "gruppe": "Sprachmodelle",
       "name": "Ornith 1.5 · Q6",
@@ -185,6 +189,7 @@
     },
     {
       "id": "ornith-q4",
+      "ausgeblendet": true,
       "art": "ollama",
       "gruppe": "Sprachmodelle",
       "name": "Ornith 1.5 · Q4",
@@ -210,6 +215,7 @@
     },
     {
       "id": "ornith-polystrata",
+      "ausgeblendet": true,
       "art": "polystrata",
       "gruppe": "Sprachmodelle",
       "name": "Ornith 1.5 · PolyStrata",
@@ -237,6 +243,7 @@
     },
     {
       "id": "edge0-145b",
+      "ausgeblendet": true,
       "art": "polystrata",
       "gruppe": "Sprachmodelle",
       "name": "Edge0 145B · Q3_K",
@@ -275,6 +282,7 @@
     },
     {
       "id": "inkling-2-mini",
+      "ausgeblendet": true,
       "art": "polystrata",
       "gruppe": "Sprachmodelle",
       "name": "Inkling 2 Mini · SQ-20 · Strata",
@@ -371,6 +379,7 @@
     },
     {
       "id": "qwen27-iq3s",
+      "ausgeblendet": true,
       "art": "llamacpp",
       "gruppe": "Sprachmodelle",
       "name": "Qwen3.8 27B · IQ3_S · RTX 3080",
@@ -405,6 +414,7 @@
     },
     {
       "id": "qwen27-abl",
+      "ausgeblendet": true,
       "art": "llamacpp",
       "gruppe": "Sprachmodelle",
       "name": "Qwen3.8 27B · unzensiert · RTX 3080",
@@ -431,6 +441,7 @@
     },
     {
       "id": "qwen27-unsloth",
+      "ausgeblendet": true,
       "art": "llamacpp",
       "gruppe": "Sprachmodelle",
       "name": "Qwen3.8 27B · Unsloth Q4 · RTX 3090 Suprim",
@@ -457,6 +468,7 @@
     },
     {
       "id": "daisyrose-27b",
+      "ausgeblendet": true,
       "art": "llamacpp",
       "gruppe": "Sprachmodelle",
       "name": "DaisyRose 27B · Q4_K_M · RTX 3090 Suprim",
@@ -484,6 +496,7 @@
     },
     {
       "id": "qwen-concept-27b",
+      "ausgeblendet": true,
       "art": "llamacpp",
       "gruppe": "Sprachmodelle",
       "name": "Qwen Concept 27B · Q4_K_M · RTX 3090 Suprim",
@@ -492,7 +505,7 @@
       "farbe": "#5F7F3F",
       "programm": "C:\\LLM\\runtimes\\llama-b12549-cuda\\llama-server.exe",
       "modelldatei": "C:\\LLM\\models\\Qwen-Concept-27B\\qwen-concept-27b-Q4_K_M.gguf",
-      "mmproj": "C:\\LLM\\models\\Qwen3.8-27B-GSQ-RCO\\mmproj-Qwen3.8-27B-BF16.gguf",
+      "mmproj": "C:\\LLM\\models\\Qwen-Concept-27B\\mmproj-Qwen3.8-27B-BF16.gguf",
       "modell_id": "qwen-concept-27b-q4km",
       "port": 8115,
       "karten": ["RTX 3090"],
@@ -519,7 +532,7 @@
       "farbe": "#2F6F8F",
       "programm": "C:\\LLM\\runtimes\\FLYX\\v0.2.3\\flyx-0.2.3-windows-x86_64-cuda13\\bin\\flyx.exe",
       "modelldatei": "C:\\LLM\\models\\Qwen-Concept-27B\\qwen-concept-27b-Q4_K_M.gguf",
-      "mmproj": "C:\\LLM\\models\\Qwen3.8-27B-GSQ-RCO\\mmproj-Qwen3.8-27B-BF16.gguf",
+      "mmproj": "C:\\LLM\\models\\Qwen-Concept-27B\\mmproj-Qwen3.8-27B-BF16.gguf",
       "modell_id": "qwen-concept-27b-flyx",
       "port": 8116,
       "karten": ["RTX 3090"],
@@ -538,6 +551,7 @@
     },
     {
       "id": "apex-35b",
+      "ausgeblendet": true,
       "art": "llamacpp",
       "gruppe": "Sprachmodelle",
       "name": "Apex-35B · Q4_K_M",
@@ -563,6 +577,7 @@
     },
     {
       "id": "apex-35b-miniplus",
+      "ausgeblendet": true,
       "art": "llamacpp",
       "gruppe": "Sprachmodelle",
       "name": "Apex-35B · APEX-I MiniPlus · für 20 GB",
@@ -608,6 +623,7 @@
     },
     {
       "id": "qwen35-3d-coder",
+      "ausgeblendet": true,
       "art": "llamacpp",
       "gruppe": "Sprachmodelle",
       "name": "Qwen3.5 4B · 3D-Coder",
@@ -628,6 +644,7 @@
     },
     {
       "id": "qwen35-glb-coder",
+      "ausgeblendet": true,
       "art": "llamacpp",
       "gruppe": "Sprachmodelle",
       "name": "Qwen3.5 4B · GLB-3D-Coder",

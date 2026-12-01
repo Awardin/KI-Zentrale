@@ -7,7 +7,7 @@ const ST = {
   sichtbar: false, stand: null, bib: null, bibStand: null, eingerichtet: false, projekteSchluessel: '',
   filter: { suche: '', projekt: '*', medium: 'alle' },
   auswaehlen: false, auswahl: new Set(), vorlagen: [], kacheln: new Map(), liste: [], detail: null, extra: {},
-  modus: null, wahl: { bild: {}, video: {} }, referenz: { genau: 'match', ton: true },
+  modus: null, wahl: { bild: {}, video: {} }, referenz: { genau: 'match', ton: true }, gesicht: false,
   maske: null, vorschau: null, // Stelle verbessern: Markierung {pfad, breite, hoehe, rle, anteil} und ihr Vorschaubild
   rezept: null, // eingesetzter Moodboard-Vorschlag {name, familie, raster}: sein Rastertext passt nur zu einer Formatfamilie
   weiterNeu: 120, // Video weiterführen: gewünschte neue Bilder; beim Moduswechsel gilt die nächstliegende Länge
@@ -43,18 +43,30 @@ const HERKUNFT = { studio: 'Studio der Werkstatt', '2wild': '2Wild Studio', meta
 const ART = { bild: 'Neues Bild', bearbeiten: 'Bild bearbeitet', verbessern: 'Stelle verbessert', freistellen: 'Freigestellt',
   pose: 'Pose-Skelett', video_text: 'Video aus Text', video_bild: 'Video aus Bild', video_referenz: 'Video mit Referenz',
   video_weiter: 'Video weitergeführt', video_szenen: 'Szenenfolge', video_zeitlupe: 'Zeitlupe',
-  video_freistellen: 'Video freigestellt', video_hochrechnen: 'Hochgerechnet', video: 'Video', modell3d: '3D-Modell' };
+  video_freistellen: 'Video freigestellt', video_hochrechnen: 'Hochgerechnet', video_gesicht: 'Gesicht verbessert',
+  video: 'Video', modell3d: '3D-Modell' };
 // Zeitlupe und Video freistellen (seit 09.10.2026): nur aus der Großansicht eines Videos, ohne Formular.
-const VIDEO_HILFEN = ['video_zeitlupe', 'video_freistellen', 'video_hochrechnen'];
+const VIDEO_HILFEN = ['video_zeitlupe', 'video_freistellen', 'video_hochrechnen', 'video_gesicht'];
+const VIDEO_WIEDERHOLBAR = ['video_hochrechnen', 'video_gesicht'];
+const AUSSCHUSS_GRUENDE = [
+  { id: 'haende', taste: '1', name: 'Hände' },
+  { id: 'gesicht', taste: '2', name: 'Gesicht' },
+  { id: 'schrift', taste: '3', name: 'Schrift' },
+  { id: 'aufbau', taste: '4', name: 'Aufbau' },
+  { id: 'sonstiges', taste: '5', name: 'Sonstiges' },
+];
+const GESICHT_TITEL = 'Rechnet danach ein kleines Gesicht (Totale) mit dem Bild als Porträt neu – schärfer und näher am Bild. Etwa 4 Minuten mehr. Große Gesichter bleiben, wie sie sind; bisher eine Person je Video und nur 5-s-Videos.';
+const GESICHT_KNOPF = 'Rechnet ein kleines Gesicht (Totale) mit dem Start- bzw. Referenzbild als Porträt neu – schärfer und näher am Bild. Ergebnis ist ein neues Video, das Original bleibt. Etwa 4 Minuten; bisher eine Person je Video und nur 5-s-Videos.';
+const gesichtDetail = (g, p) => `mit Porträt ${p.split(/[\\/]/).pop()}, Führung ${g.fuehrung === 'ton' ? 'Originalton' : 'Stille'}`;
 // Welche Vorlagen eine Art braucht (Rollen), und wie sie heißen.
 // Verbessern (Stufe 3n): `vorbild` ist das freiwillige Bild für die Stelle („Bild 2“), eine eigene Rolle, damit Vorlagen
 // vom Bearbeiten beim Wechsel der Art nicht unbemerkt mitgehen.
 const ROLLEN = { bearbeiten: ['vorlage'], verbessern: ['original', 'vorbild'], freistellen: ['original'], pose: ['original'],
   video_bild: ['start', 'ende'], video_referenz: ['bild', 'clip'], video_weiter: ['ausgang', 'ziel'],
   video_szenen: ['start', 'bild'], video_zeitlupe: ['original'], video_freistellen: ['original'], video_hochrechnen: ['original'],
-  modell3d: ['vorlage'] }; // 3D-Modell (Stufe 3t): ein Drehblatt (vier Ansichten nebeneinander) oder ein Bild
+  video_gesicht: ['original', 'portraet'], modell3d: ['vorlage'] };
 const ROLLENNAME = { vorlage: 'Vorlage', original: 'Original', vorbild: 'Vorbild für die Stelle', start: 'Startbild', ende: 'Endbild',
-  bild: 'Referenzbild', clip: 'Clip', ausgang: 'Clip davor', ziel: 'Clip danach' };
+  bild: 'Referenzbild', clip: 'Clip', ausgang: 'Clip davor', ziel: 'Clip danach', portraet: 'Porträt' };
 // Wie viele Vorbilder das Verbessern annimmt (0: Dienst mit älterem Stand, das Feld bleibt verborgen).
 const maxVorbilder = () => EIN()?.verbessern?.max_vorlagen || 0;
 const PLATZHALTER = {
@@ -165,6 +177,14 @@ const VORSCHLAEGE = {
   kopf: { art: 'bearbeiten', name: 'Kopf tauschen', groesse: 'vorlage',
     text: 'Ersetze den Kopf der Person in Bild 1 durch den Kopf der Person aus Bild 2: Gesicht, Frisur und Haarfarbe wie in Bild 2. Körper, Kleidung, Haltung, Umgebung und Licht bleiben wie in Bild 1; der Kopf passt in Größe und Blickrichtung zum Körper.',
     hinweis: 'Vorlage 1: das Bild, das bleibt. Vorlage 2: die Person mit dem neuen Kopf. Blick und Lächeln des Porträts schlagen oft durch. Bei mehreren Personen lieber „Stelle verbessern“ mit „Kopf nach Vorbild“ – hier fehlte einmal der zweiten Person der Kopf.' },
+  portraet_selfie: { art: 'bearbeiten', name: 'Studio-Porträt aus Selfie', groesse: 'hoch45',
+    text: 'Mache aus der Person in Bild 1 ein professionelles Studio-Porträt: Brustbild vor einem schlichten hellgrauen Studiohintergrund, die Person trägt ein dunkelblaues Poloshirt, weiches Studiolicht von vorn links, Schärfe auf den Augen, freundlicher, ruhiger Ausdruck. Gesicht, Frisur, Haarfarbe, Alter und Statur bleiben genau wie in Bild 1.',
+    wahl: 'ein dunkelblaues Poloshirt',
+    hinweis: 'Vorlage 1: ein Selfie oder Alltagsfoto der Person. Größe Hochformat 4:5 ist gesetzt.' },
+  farbstimmung_warm: { art: 'bearbeiten', name: 'Farbstimmung ändern', groesse: 'vorlage',
+    text: 'Gib dem Foto eine warme Farbstimmung in Bernstein- und Brauntönen: warme Mitteltöne, leicht angehobene Schatten, sanfter Kontrast. Jedes Detail, alle Personen und Gegenstände und der Bildaufbau bleiben genau gleich.',
+    wahl: 'eine warme Farbstimmung in Bernstein- und Brauntönen: warme Mitteltöne, leicht angehobene Schatten, sanfter Kontrast',
+    hinweis: 'Vorlage 1: das Foto, dessen Stimmung sich ändern soll; Aufbau, Hände und Gesichter bleiben gleich.' },
   // Die Farbe mit Namen nennen: Ein Hex-Code allein wurde im Test falsch umgesetzt (Rot wurde Oliv), mit Namen stimmte es.
   farbe: { art: 'bearbeiten', name: 'Farbe ändern', groesse: 'vorlage',
     text: 'Ändere die Farbe des Kleides zu einem gedeckten Stahlblau (#4A6FA5). Stoff, Falten, Licht und alles andere bleiben genau gleich.',
@@ -212,9 +232,9 @@ function stMelden(text, ok = false) {
   $('#st-rueck').replaceChildren(text ? h('p', { class: ok ? 'ok' : 'st-fehler', text }) : '');
 }
 
-function stKnopf(text, fn, { titel, haupt, aus } = {}) {
+function stKnopf(text, fn, { id, titel, haupt, aus } = {}) {
   return h('button', {
-    type: 'button', title: titel, class: `knopf knopf-klein${haupt ? ' knopf-haupt' : ''}`, disabled: aus || false,
+    type: 'button', id, title: titel, class: `knopf knopf-klein${haupt ? ' knopf-haupt' : ''}`, disabled: aus || false,
     onclick: async (ev) => {
       ev.stopPropagation();
       ev.currentTarget.disabled = true;
@@ -229,7 +249,241 @@ const option = (value, text) => h('option', { value, text });
 
 // ------------------------------------------------------------------ Formular
 
+const SPRECH_SPRACHEN = [
+  { id: 'de', name: 'Deutsch', kennung: 'Deutsch' },
+  { id: 'en', name: 'Englisch', kennung: 'English' },
+];
+
+function sprechtextEinsetzen(text, von, bis, kennung) {
+  const auswahl = text.slice(von, bis);
+  if (/<\/?d>/i.test(auswahl)) return null;
+  const anfang = '<d>[' + kennung + '] ';
+  if (!auswahl.trim()) {
+    return { text: text.slice(0, von) + anfang + '</d>' + text.slice(von), marke: von + anfang.length };
+  }
+  von += auswahl.length - auswahl.trimStart().length;
+  bis -= auswahl.length - auswahl.trimEnd().length;
+  const wortlaut = text.slice(von, bis).replace(/^["„“”'‚‘’«»]|["„“”'‚‘’«»]$/g, '');
+  const markierung = anfang + wortlaut + '</d>';
+  return { text: text.slice(0, von) + markierung + text.slice(bis), marke: von + markierung.length };
+}
+
+function sprechInhalt(inhalt) {
+  const wortlaut = inhalt.trim();
+  if (!wortlaut.startsWith('[')) return { wortlaut, klammer: false };
+  const ende = wortlaut.indexOf(']');
+  const sprache = ende > 0 ? wortlaut.slice(1, ende).trim() : '';
+  const gesprochen = wortlaut.slice(ende + 1).trim();
+  if (sprache && sprache.split(/\s+/).length <= 2 && gesprochen) {
+    return { wortlaut: gesprochen, klammer: false };
+  }
+  return { wortlaut, klammer: true };
+}
+
+function sprechBefund(text) {
+  let stellen = 0;
+  let woerter = 0;
+  let klammer = false;
+  for (const [, inhalt] of text.matchAll(/<d>([\s\S]*?)<\/d>/gi)) {
+    const befund = sprechInhalt(inhalt);
+    stellen++;
+    woerter += befund.wortlaut.split(/\s+/).filter((wort) => /[\p{L}\p{N}]/u.test(wort)).length;
+    klammer ||= befund.klammer;
+  }
+  const offen = text.match(/<d>/gi)?.length || 0;
+  const befunde = [];
+  if (klammer) befunde.push('klammer');
+  if (offen > (text.match(/<\/d>/gi)?.length || 0)) befunde.push('ohne_ende');
+  if (!stellen && !offen && /\b(says?|said|saying|sagt|sagen|sagte|spricht|ruft|flüstert|whispers?|shouts?)\b[^\n"„“”«»]{0,12}["„“”«]/i.test(text)) {
+    befunde.push('anfuehrung');
+  }
+  return { stellen, woerter, befunde };
+}
+
+function sprechKlammerRichten(text, kennung) {
+  return text.replace(/<d>([\s\S]*?)<\/d>/gi, (paar, inhalt) => {
+    const { wortlaut, klammer } = sprechInhalt(inhalt);
+    if (!klammer) return paar;
+    return paar.slice(0, 3) + '[' + kennung + '] ' + wortlaut.slice(1).replace(']', '').trim() + paar.slice(-4);
+  });
+}
+
+function sprechRichtwert(sekunden) {
+  return Math.round(sekunden * 3);
+}
+
+const LOOK_GRUPPEN = [
+  { gruppe: 'licht', titel: 'Licht', eintraege: [
+    { id: 'goldene_stunde', name: 'Goldene Stunde', englisch: 'warm low sunlight of the golden hour, long soft shadows' },
+    { id: 'low_key', name: 'Low key', englisch: 'low-key lighting, mostly shadow, one small key light' },
+    { id: 'gegenlicht', name: 'Gegenlicht', englisch: 'a strong light behind the subject, a glowing rim and flare' },
+  ]},
+  { gruppe: 'farbe', titel: 'Farbe', eintraege: [
+    { id: 'teal_orange', name: 'Teal & Orange', englisch: 'teal shadows and warm orange skin tones' },
+    { id: 'warm_bernstein', name: 'Warm bernstein', englisch: 'warm amber and brown tones' },
+    { id: 'kuehl_blau', name: 'Kühl blau', englisch: 'cold blue and steel-gray tones' },
+    { id: 'erdtoene', name: 'Erdtöne', englisch: 'earthy ochre, olive and rust tones' },
+    { id: 'pastell', name: 'Pastell', englisch: 'soft pastel colors, low contrast' },
+    { id: 'schwarzweiss', name: 'Schwarzweiß', englisch: 'a black-and-white photograph, monochrome' },
+  ]},
+  { gruppe: 'schaerfe', titel: 'Schärfe', eintraege: [
+    { id: 'offene_blende', name: 'Offene Blende (f/1.4)', englisch: 'aperture f/1.4, shallow depth of field, creamy bokeh' },
+  ]},
+];
+
+function lookLesen(text) {
+  const leer = { basis: text, licht: null, farbe: null, schaerfe: null, erkannt: false };
+  // Nur der letzte Anhang ist umschaltbar. Der Punkt in f/1.4 gehört zum geprüften Wortlaut.
+  const markierung = [...text.matchAll(/(?:\s+|^)Look:/g)].at(-1);
+  if (!markierung) return leer;
+  const m = /^\s*((?:f\/1\.4|[^.\n])+)\.\s*$/.exec(text.slice(markierung.index + markierung[0].length));
+  if (!m) return leer;
+  const teile = m[1].split(';').map((s) => s.trim()).filter(Boolean);
+  if (!teile.length) return leer;
+  const auswahl = { ...leer };
+  for (const teil of teile) {
+    const gruppe = LOOK_GRUPPEN.find((g) => g.eintraege.some((e) => e.englisch === teil));
+    if (!gruppe || auswahl[gruppe.gruppe]) return leer;
+    auswahl[gruppe.gruppe] = gruppe.eintraege.find((e) => e.englisch === teil).id;
+  }
+  return { ...auswahl, basis: text.slice(0, markierung.index).trimEnd(), erkannt: true };
+}
+
+function lookSchreiben(text, gruppe, id) {
+  const eintrag = LOOK_GRUPPEN.find((g) => g.gruppe === gruppe)?.eintraege.find((e) => e.id === id);
+  if (!eintrag) return text;
+  const akt = lookLesen(text);
+  akt[gruppe] = akt[gruppe] === id ? null : id;
+  const teile = LOOK_GRUPPEN.map((g) => g.eintraege.find((e) => e.id === akt[g.gruppe])?.englisch).filter(Boolean);
+  const basis = akt.basis.trimEnd();
+  if (!teile.length) return basis;
+  return (basis ? basis + ' ' : '') + 'Look: ' + teile.join('; ') + '.';
+}
+
+function lookHinweis(auswahl) {
+  if (auswahl.schaerfe === 'offene_blende' && (auswahl.licht || auswahl.farbe)) {
+    return '„Offene Blende“ ging in Kombination mit Licht oder Farbe im Test oft unter – am stärksten wirkt sie allein.';
+  }
+  if (auswahl.licht === 'goldene_stunde' && auswahl.farbe === 'kuehl_blau') {
+    return '„Goldene Stunde“ und „Kühl blau“ widersprechen sich – meist setzt sich nur einer der beiden Teile durch.';
+  }
+  if (auswahl.farbe && auswahl.farbe !== 'schwarzweiss') {
+    return 'Farb-Bausteine färben bei Qwen auch Wände und Möbel in dieser Farbwelt.';
+  }
+  return '';
+}
+
 const stArt = () => document.querySelector('input[name="st-art"]:checked').value;
+
+function feldErsetzen(feld, neuText, marke = null) {
+  feld.focus();
+  feld.setSelectionRange(0, feld.value.length);
+  try { document.execCommand('insertText', false, neuText); } catch { /* Ersatz für Browser ohne insertText */ }
+  if (feld.value !== neuText) {
+    feld.setRangeText(neuText, 0, feld.value.length, 'end');
+    feld.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  if (marke != null) feld.setSelectionRange(marke, marke);
+}
+
+const sprechKennung = () => (SPRECH_SPRACHEN.find((s) => s.id === $('#st-sprech-sprache').value) || SPRECH_SPRACHEN[0]).kennung;
+
+function sprechtextMarkieren(feld) {
+  const neu = sprechtextEinsetzen(feld.value, feld.selectionStart, feld.selectionEnd, sprechKennung());
+  if (neu) feldErsetzen(feld, neu.text, neu.marke);
+  else stMelden('Die Auswahl enthält schon eine Sprech-Markierung.');
+}
+
+function sprechHinweisAktualisieren() {
+  const box = $('#st-sprech-hinweis');
+  const art = stArt();
+  if (!istVideo(art)) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  const prompt = $('#st-prompt');
+  const szenen = art === 'video_szenen';
+  const felder = szenen ? [...$('#st-szenen-liste').querySelectorAll('textarea')] : [];
+  const texte = [prompt, ...felder].map((feld, i) => ({
+    feld, praefix: i ? `Szene ${i}: ` : '', ...sprechBefund(feld.value),
+  }));
+  const zeilen = [];
+  for (const { feld, praefix, befunde } of texte) {
+    if (befunde.includes('klammer')) {
+      zeilen.push(h('div', { class: 'st-zeile' },
+        h('span', { text: praefix + 'In der eckigen Klammer steht nur die Sprache, der Wortlaut folgt dahinter – etwa <d>[English] Wortlaut</d>.' }),
+        h('button', { type: 'button', class: 'knopf knopf-klein',
+          onclick: () => feldErsetzen(feld, sprechKlammerRichten(feld.value, sprechKennung())),
+        }, 'Richten')));
+    }
+    if (befunde.includes('ohne_ende')) {
+      zeilen.push(h('div', { text: praefix + 'Zu <d> fehlt das schließende </d>.' }));
+    }
+    if (befunde.includes('anfuehrung')) {
+      zeilen.push(h('div', { text: praefix + 'Soll etwas gesprochen werden? Den Wortlaut markieren und „Als Sprechtext“ drücken – das Videomodell erwartet Gesprochenes in dieser Markierung.' }));
+    }
+  }
+  if (szenen && /<d>/i.test(prompt.value)) {
+    zeilen.push(h('div', { text: 'Gesprochenes gehört in die einzelne Szene, nicht in den gemeinsamen Teil – sonst wird es in jeder Szene gesagt.' }));
+  }
+  const fps = VID()?.fps || 24;
+  const mehr = ' – mehr als der Richtwert: kürzer fassen oder einen längeren Clip wählen';
+  if (szenen) {
+    texte.slice(1).forEach(({ stellen, woerter, praefix }, i) => {
+      if (!stellen) return;
+      const bilder = szeneLaenge(ST.szenen[i], i).neu;
+      const m = sprechRichtwert(bilder / fps);
+      if (woerter > m) {
+        zeilen.push(h('div', { text: `${praefix}Sprechtext ${woerter} Wörter · Richtwert bis etwa ${m} bei ${sekundenVon(bilder)} s${mehr}` }));
+      }
+    });
+  } else if (texte[0].stellen && ['video_text', 'video_bild', 'video_referenz', 'video_weiter'].includes(art)) {
+    const { woerter } = texte[0];
+    const bilder = art === 'video_weiter' ? weiterWerte().neu : +$('#st-laenge').value;
+    const m = sprechRichtwert(bilder / fps);
+    zeilen.push(h('div', { text: `Sprechtext: ${woerter} ${woerter === 1 ? 'Wort' : 'Wörter'} · Richtwert bis etwa ${m} bei ${sekundenVon(bilder)} s${woerter > m ? mehr : ''}` }));
+  }
+  if (texte[0].stellen && (art === 'video_text' || art === 'video_bild') && EIN()?.dmad_verfuegbar
+      && +$('#st-qualitaet').value === EIN().dmad_schritte) {
+    zeilen.push(h('div', { class: 'st-zeile' },
+      h('span', { text: '„Schnell“ ist für Sprache ungeeignet: Die Stimme hallt, das Mundinnere ist oft falsch.' }),
+      h('button', { type: 'button', class: 'knopf knopf-klein', onclick: () => {
+        const stufen = VID().qualitaet;
+        $('#st-qualitaet').value = (stufen.find((q) => q.standard) || stufen[0]).schritte;
+        formAnpassen();
+      } }, 'Beste nehmen')));
+  }
+  box.replaceChildren(...zeilen);
+  box.hidden = !zeilen.length;
+}
+
+function looksZeichnen() {
+  const feld = $('#st-looks-gruppen');
+  if (feld.children.length) return;
+  feld.replaceChildren(...LOOK_GRUPPEN.map(({ gruppe, titel, eintraege }) =>
+    h('div', { class: 'st-zeile', role: 'group', 'aria-label': titel },
+      h('span', { class: 'leise', text: titel }),
+      ...eintraege.map(({ id, name }) => h('button', {
+        type: 'button', class: 'knopf knopf-klein st-look-chip', 'data-look-gruppe': gruppe, 'data-look-id': id,
+        'aria-pressed': 'false', text: name,
+      })))));
+}
+
+function looksAktualisieren() {
+  const stand = lookLesen($('#st-prompt').value);
+  const namen = [];
+  for (const chip of $('#st-looks-gruppen').querySelectorAll('.st-look-chip')) {
+    const aktiv = stand[chip.dataset.lookGruppe] === chip.dataset.lookId;
+    chip.classList.toggle('aktiv', aktiv);
+    chip.setAttribute('aria-pressed', String(aktiv));
+    if (aktiv) namen.push(chip.textContent);
+  }
+  $('#st-looks-zusammenfassung').textContent = namen.length ? '· ' + namen.join(' · ') : 'optional – hängt englischen Zusatz an';
+  const hinweis = $('#st-looks-hinweis');
+  hinweis.textContent = lookHinweis(stand);
+  hinweis.hidden = !hinweis.textContent;
+}
 
 function gemerkt() {
   try { return JSON.parse(localStorage.getItem('werkstatt.studio') || '{}'); } catch { return {}; }
@@ -255,6 +509,8 @@ function formMerken() {
       wahl: ST.wahl, referenz: ST.referenz, staerke: $('#st-staerke').value, groesse: $('#st-groesse').value,
       motiv: $('#st-motiv').value, rezept: ST.rezept, weiter: { modus: weiterModus(), neu: ST.weiterNeu },
       szenen: ST.szenen, pruefen: $('#st-pruefen').checked,
+      cfg: $('#st-cfg').value, negativ: $('#st-negativ').value,
+      gesicht: ST.gesicht, sprechsprache: $('#st-sprech-sprache').value,
     }));
   } catch { /* ohne Speicher geht es auch */ }
 }
@@ -306,6 +562,9 @@ function formEinrichten() {
   if (m.zufall === false) $('#st-zufall').checked = false;
   if (m.anzahl) $('#st-anzahl').value = m.anzahl;
   for (const k of ['prompt', 'motiv']) if (m[k]) $(`#st-${k}`).value = m[k];
+  for (const k of ['cfg', 'negativ']) if (typeof m[k] === 'string') $(`#st-${k}`).value = m[k];
+  ST.gesicht = m.gesicht === true;
+  setze('#st-sprech-sprache', m.sprechsprache, 'de');
   ST.rezept = m.rezept && FAMILIEN[m.rezept.familie] && m.rezept.raster ? m.rezept : null;
   if (m.weiter) {
     setze('#st-modus', m.weiter.modus, 'verlaengern');
@@ -346,6 +605,23 @@ function groesse() {
   if (formatWahl().value === 'eigen') return [+$('#st-breite').value || 0, +$('#st-hoehe').value || 0];
   const f = formatListe().find((x) => x.id === formatWahl().value) || formatListe()[0];
   return [f.breite, f.hoehe];
+}
+
+function gesichtFormAnpassen(art) {
+  const feld = $('#st-gesicht-feld');
+  feld.hidden = !EIN()?.gesicht_verfuegbar || !['video_bild', 'video_referenz'].includes(art);
+  if (feld.hidden) return;
+  const [b, hh] = groesse();
+  let grund = '';
+  if (+$('#st-laenge').value !== 124 || !VID().formate.some((f) => f.breite === b && f.hoehe === hh)) {
+    grund = 'Bisher nur für 5-s-Videos in den Studio-Formaten.';
+  } else if (art === 'video_referenz' && (ST.vorlagen.filter((v) => v.rolle === 'bild').length !== 1
+      || ST.vorlagen.some((v) => v.rolle === 'clip'))) {
+    grund = 'Bisher nur für Videos mit genau einem Referenzbild und ohne Referenzclip.';
+  }
+  $('#st-gesicht').disabled = !!grund;
+  $('#st-gesicht').checked = !grund && ST.gesicht;
+  feld.title = grund || GESICHT_TITEL;
 }
 
 // Moodboard-Vorschläge beschreiben ein Raster für eine Formatfamilie. Passt das gewählte Format nicht mehr, warnt das
@@ -473,11 +749,14 @@ function formAnpassen() {
   document.querySelector('.st-variation').hidden = ohne;
   // Beim Freistellen sagt man nur, was bleiben soll; die Anweisung an das Modell ist fest. Pose braucht keinen Text.
   $('#st-prompt-feld').hidden = freistellen || pose || modell;
+  $('#st-sprech-zeile').hidden = !video;
+  $('#st-sprech').hidden = szenen;
   $('#st-motiv-feld').hidden = !freistellen;
   $('#st-details-feld').hidden = art !== 'bearbeiten' || !e.details_verfuegbar;
   const details = !$('#st-details-feld').hidden && $('#st-details').checked;
   $('#st-durchsichtig-feld').hidden = art !== 'bild' || !e.durchsichtig_verfuegbar;
   const freigestellt = !$('#st-durchsichtig-feld').hidden && $('#st-durchsichtig').checked;
+  $('#st-looks').hidden = art !== 'bild' || freigestellt;
   $('#st-unzensiert-feld').hidden = art !== 'bild' || !e.unzensiert_verfuegbar;
   const unzensiert = !$('#st-unzensiert-feld').hidden && $('#st-unzensiert').checked;
   // Ausformulieren nur für neue Bilder ohne durchsichtigen Hintergrund (der Rahmen-Prompt braucht die Beschreibung selbst).
@@ -486,6 +765,7 @@ function formAnpassen() {
   // Realism-LoRA (Stufe 3o): alle Videoarten, wenn die LoRA in ComfyUI liegt; nur auf Wunsch (Räume ohne Personen litten).
   // In der Szenenfolge hat jede Szene ihr eigenes Häkchen (seit 09.10.2026).
   $('#st-realismus-feld').hidden = !video || !e.realismus_verfuegbar || szenen;
+  gesichtFormAnpassen(art);
   // Person tauschen (Stufe 3q): nur bei „Video mit Referenz“.
   $('#st-tauschen-feld').hidden = art !== 'video_referenz' || !e.tauschen_verfuegbar;
   vorschlaegeZeichnen(art);
@@ -495,6 +775,7 @@ function formAnpassen() {
   $('#st-pruefen-feld').hidden = !szenen;
   if (szenen) szenenZeichnen();
   $('#st-video-tipp').hidden = !video;
+  sprechHinweisAktualisieren();
   $('#st-prompt').placeholder = szenen ? PLATZHALTER.szenen : weiter ? PLATZHALTER.weiter : video ? PLATZHALTER.video
     : verbessern ? PLATZHALTER.verbessern : PLATZHALTER.bild;
   $('#st-variation').disabled = zufall;
@@ -505,6 +786,12 @@ function formAnpassen() {
   const q = (video ? v.qualitaet : e.qualitaet).find((x) => x.schritte === schritte);
   const f = formatListe().find((x) => x.id === formatWahl().value);
   const teile = [q ? `${q.name}: ${q.text}` : `${schritte} Schritte`];
+  // CFG über 1 verstärkt die Textführung und berücksichtigt „Vermeiden“, garantiert aber keine bessere Prompttreue.
+  // Mit Turbo führt BasicGuider nur mit dem positiven Text; beim Freistellen ist der Negativtext fest leer und nur
+  // die Maske zählt – dort bleibt das Feld aus.
+  $('#st-genau-feld').hidden = video || ohne || modell || freistellen || !!q?.turbo;
+  const cfg = cfgWert();
+  $('#st-negativ-feld').hidden = $('#st-genau-feld').hidden || !(cfg > 1);
   $('#st-weiter-hinweis').hidden = !weiter;
   if (weiter) {
     // Gerechnet wird der ganze neue Clip (mit den festgehaltenen Bildern), in der Größe der Clips.
@@ -577,10 +864,12 @@ function formAnpassen() {
     const mitVorbild = 1 + (vb.vorlage_zeitfaktor ?? 0.55) * vorbilder * (vb.vorlage_megapixel ?? 1) * 1024 * 1024 / (b * hh);
     // Nachgelernt aus den eigenen fertigen Aufträgen je Gruppe (Schlüssel wie zeit_gruppe im Dienst, seit 09.10.2026).
     const anzahl = art === 'bearbeiten' ? ST.vorlagen.filter((x) => x.rolle === 'vorlage').length : vorbilder;
-    const gruppe = [art, mitVorlage ? 'vorlage' : 'format', Math.min(anzahl, 2), q?.turbo ? (turboModell ? 'turbom' : 'turbo') : 'normal', ausformulieren ? 'ausf' : '-'].join('|');
+    const cfgGenau = !$('#st-genau-feld').hidden && cfg > 1;
+    const gruppe = [art, mitVorlage ? 'vorlage' : 'format', Math.min(anzahl, 2), q?.turbo ? (turboModell ? 'turbom' : 'turbo') : 'normal', ausformulieren ? 'ausf' : '-', cfgGenau ? 'cfg' : '-'].join('|');
     const korr = e.zeit_korrektur?.[gruppe] ?? e.zeit_korrektur?.standard ?? 1;
     const n = turboModell ? e.turbo_modell_schritte || schritte : schritte;
-    teile.push(`${etwaDauer((e.sekunden_je_schritt * n * flaeche * faktor * mitVorbild + extra) * korr)} je Bild`);
+    teile.push(`${etwaDauer((e.sekunden_je_schritt * n * flaeche * faktor * mitVorbild * (cfgGenau ? 2 : 1) + extra) * korr)} je Bild`);
+    if (cfgGenau) teile.push(`CFG ${stZahl(cfg)}: stärkere Textführung, „Vermeiden“ wird berücksichtigt; bessere Prompttreue nicht garantiert, etwa doppelte Rechenzeit`);
     if (verbessern) teile.push(vorbilder ? 'neu gerechnet wird nur die Stelle, mit dem Vorbild als Bild 2' : 'neu gerechnet wird nur die markierte oder gefundene Stelle');
     else if (freistellen) teile.push('das Motiv behält seine Pixel, alles andere wird durchsichtig (PNG in Originalgröße)');
     else if (ausVorlage) teile.push(`Seitenverhältnis von der ersten Vorlage, ${etwaMP(aufl)}${hochskaliertAuf() ? ', hochskaliert' : ''}`);
@@ -593,6 +882,7 @@ function formAnpassen() {
   if (!ausVorlage && art !== 'bearbeiten' && !weiter && f?.hinweis) teile.push(f.hinweis);
   $('#st-schaetzung').textContent = teile.filter(Boolean).join(' · ');
   rezeptHinweis();
+  looksAktualisieren();
   vorlagenZeichnen();
   erstellenKnopf();
   formMerken();
@@ -600,6 +890,8 @@ function formAnpassen() {
 
 const realismusAn = () => !$('#st-realismus-feld').hidden && $('#st-realismus').checked;
 const tauschenAn = () => !$('#st-tauschen-feld').hidden && $('#st-tauschen').checked;
+// Leer gelassen heißt wie bisher: der CFG-Wert aus den Einstellungen (1).
+const cfgWert = () => parseFloat(String($('#st-cfg').value).replace(',', '.')) || 0;
 
 function comfyBereit() {
   const c = ST.stand?.comfy;
@@ -963,7 +1255,6 @@ async function erstellen() {
   const rollen = weiter ? w.m.rollen : ROLLEN[art] || [];
   const freistellen = art === 'freistellen';
   const daten = {
-    // Kein Negativ-Prompt: Das Studio rechnet mit CFG 1, dabei nutzt ComfyUI ihn nicht (Feld „Vermeiden“ entfernt).
     aktion: 'erzeugen', projekt: $('#st-projekt').value, art,
     prompt: freistellen ? $('#st-motiv').value : ['pose', 'modell3d'].includes(art) ? '' : $('#st-prompt').value,
     breite, hoehe, schritte: +$('#st-qualitaet').value,
@@ -989,6 +1280,7 @@ async function erstellen() {
   if (art === 'bild' && !$('#st-ausformulieren-feld').hidden && $('#st-ausformulieren').checked) daten.ausformulieren = true;
   if (daten.ausformulieren && EIN().ausformulieren_frei_verfuegbar) daten.ausformulieren_frei = true;
   if (video && realismusAn()) daten.realismus = true;
+  if (!$('#st-gesicht-feld').hidden && !$('#st-gesicht').disabled && $('#st-gesicht').checked) daten.gesicht = true;
   if (video && !VIDEO_HILFEN.includes(art)) {
     const dekoder = Object.hasOwn(ST.extra, 'vae_dekoder') ? ST.extra.vae_dekoder : EIN().video_dekoder_standard;
     if (dekoder !== undefined && dekoder !== null) daten.vae_dekoder = dekoder;
@@ -1002,6 +1294,11 @@ async function erstellen() {
     daten.turbo = true;
     if (EIN().turbo_modell_verfuegbar) daten.turbo_modell = true; // offizielles Turbo-Modell, nur neue Aufträge
   }
+  // CFG und „Vermeiden“ nur, wo sie wirken (Bilder ohne Turbo). Leer gelassen rechnet mit dem Standard aus den
+  // Einstellungen – auch wenn „Mit Änderungen“ einen anderen Wert mitgebracht hat.
+  const cfg = $('#st-genau-feld').hidden ? 0 : cfgWert();
+  if (cfg > 0) daten.cfg = cfg; else delete daten.cfg;
+  if (cfg > 1 && $('#st-negativ').value.trim()) daten.negativ = $('#st-negativ').value.trim();
   // Neue Bildaufträge rechnen mit der schnelleren Aufmerksamkeit (Stufe 3k) und den INT8-Fassungen (Stufe 3l), neue
   // MiniMax-Videos seit 17.10.2026 ebenfalls mit der schnelleren Aufmerksamkeit (Stufe 3u); „Nochmal“ übernimmt die
   // des Originals, ältere Aufträge bleiben so gleich.
@@ -1060,10 +1357,12 @@ function szenenZeichnen() {
     liste.dataset.anzahl = String(ST.szenen.length);
     liste.replaceChildren(...ST.szenen.map((s, i) => {
       const text = h('textarea', { rows: '3', 'aria-label': `Szene ${i + 1}`,
-        placeholder: i === 0 ? 'Was geschieht, was macht die Kamera, was wird gesagt? Gesprochenes als <d>[Deutsch] …</d>'
+        placeholder: i === 0 ? 'Was geschieht, was macht die Kamera, was wird gesagt? Gesprochenes markieren und „Als Sprechtext“ drücken.'
           : 'Wie geht es weiter? Handlung, Kamera, Gesprochenes – aus der Lage am Ende der Szene davor' });
       text.value = s.text;
-      text.addEventListener('input', () => { s.text = text.value; formMerken(); });
+      text.addEventListener('input', () => { s.text = text.value; formMerken(); sprechHinweisAktualisieren(); });
+      const sprechtext = h('button', { type: 'button', class: 'knopf knopf-klein',
+        onclick: () => sprechtextMarkieren(text) }, 'Als Sprechtext');
       const laenge = h('select', { 'aria-label': `Länge Szene ${i + 1}` },
         ...szenenLaengen(i).map((l) => option(l.sekunden, i === 0 ? l.text : `${l.text} neu`)));
       laenge.value = String(szeneLaenge(s, i).sekunden);
@@ -1080,7 +1379,7 @@ function szenenZeichnen() {
         kasten.addEventListener('change', () => { s.realismus = kasten.checked; formAnpassen(); });
         real = h('label', { class: 'st-check' }, kasten, ' Realistische Personen ', h('span', { class: 'leise', text: '(nur wenn Menschen zu sehen sind)' }));
       }
-      return h('li', { class: 'st-szene' }, h('div', { class: 'st-zeile' }, h('b', { text: `Szene ${i + 1}` }), laenge, weg), text, real);
+      return h('li', { class: 'st-szene' }, h('div', { class: 'st-zeile' }, h('b', { text: `Szene ${i + 1}` }), sprechtext, laenge, weg), text, real);
     }));
   }
   $('#st-szene-dazu').disabled = ST.szenen.length >= max;
@@ -1224,6 +1523,7 @@ function auftragKachel(a) {
   const dauerText = a.art === 'video_weiter' && a.laenge_bilder
     ? ` · ${sekundenVon(a.laenge_bilder)} s, davon ${sekundenVon(a.neu_bilder)} s neu` : a.bilder ? ` · ${sekundenVon(a.bilder)} s` : '';
   const format = a.art === 'video_hochrechnen' ? `Hochgerechnet: ${a.quell_breite} × ${a.quell_hoehe} → ${a.breite} × ${a.hoehe}, Ton aus dem Original`
+    : a.art === 'video_gesicht' ? gesichtDetail(a.gesicht, a.portraet)
     : a.art === 'bearbeiten' ? `${a.vorlagen?.length || 0} Vorlagen${a.breite ? ` · ${a.breite} × ${a.hoehe}` : hoch}`
     : !a.breite ? 'Größe wie das Original'
       : `${a.breite} × ${a.hoehe}${dauerText}`;
@@ -1238,6 +1538,13 @@ function auftragKachel(a) {
     text = a.erwartet_s ? `Rechnet · ${dauer(a.sekunden)} von ${etwaDauer(a.erwartet_s)}` : `Rechnet · ${dauer(a.sekunden)}`;
     if (a.erwartet_s) anteil = Math.min(0.97, a.sekunden / a.erwartet_s);
   }
+  if (a.zustand === 'laeuft' && a.gesicht_phase) {
+    const zeit = a.sekunden != null ? dauer(a.sekunden) : '';
+    const erwartung = a.erwartet_s ? ` von ${etwaDauer(a.erwartet_s)}` : '';
+    text = [a.gesicht_phase, a.schritt === 'rechnet' && a.meldung === 'Rechnet …' ? '' : a.meldung,
+      zeit ? zeit + erwartung : ''].filter(Boolean).join(' · ');
+    if (a.erwartet_s && a.sekunden != null) anteil = Math.min(0.97, a.sekunden / a.erwartet_s);
+  }
   k.text.textContent = text || (a.zustand === 'laeuft' ? 'Beginnt …' : '');
   const offen = a.zustand === 'laeuft' || a.zustand === 'wartet';
   k.balken.hidden = !offen;
@@ -1248,7 +1555,8 @@ function auftragKachel(a) {
     let knoepfe;
     if (offen) knoepfe = [stKnopf('Abbrechen', () => studio({ aktion: 'abbrechen', id: a.id }))];
     else if (a.zustand === 'fertig') {
-      knoepfe = [stKnopf('Zeigen', async () => detailOeffnen(a.dateien[0]), { haupt: true, aus: !a.dateien?.length }),
+      knoepfe = [...(a.art !== 'video_gesicht' || a.dateien?.length
+        ? [stKnopf('Zeigen', async () => detailOeffnen(a.dateien[0]), { haupt: true, aus: !a.dateien?.length })] : []),
         stKnopf('Ausblenden', () => studio({ aktion: 'entfernen', id: a.id }))];
     } else {
       knoepfe = [stKnopf('Wiederholen', () => studio({ aktion: 'wiederholen', id: a.id }), { haupt: true }),
@@ -1291,7 +1599,7 @@ function eintragKachel(e) {
   k.prompt.textContent = text || (e.info ? 'ohne Prompt' : 'Wird gerade gespeichert …');
   k.prompt.classList.toggle('leise', !text);
   k.prompt.title = text || '';
-  k.meta.textContent = `${projektName(e.projekt)} · ${stDatum(e.zeit)}${i.art === 'bild' && i.unzensiert ? ' · Unzensiert' : ''}`;
+  k.meta.textContent = `${projektName(e.projekt)} · ${stDatum(e.zeit)}${i.art === 'bild' && i.unzensiert ? ' · Unzensiert' : ''}${i.cfg > 1 && !i.turbo ? ` · CFG ${stZahl(i.cfg)}` : ''}`;
   if (k.marke) k.marke.textContent = i.art === 'modell3d' ? '3D-Modell · Vorschau' : i.laenge_bilder ? `Video · ${sekundenVon(i.laenge_bilder)} s` : 'Video';
   k.flaeche.setAttribute('aria-label', i.art === 'freistellen' ? text
     : `${ART[i.art] || (e.medium === 'video' ? 'Video' : 'Bild')}: ${text || e.name}`);
@@ -1364,29 +1672,49 @@ async function verschieben(pfade, projekt) {
   return r;
 }
 
-function papierkorbFragen(pfade, danach) {
+function papierkorbFragen(pfade, danach, ausDetail = null) {
   const d = $('#dialog');
-  d.className = '';
+  d.className = ausDetail ? 'st-papierkorb-dialog' : '';
   const n = pfade.length;
+  const behalten = h('button', { id: ausDetail ? 'st-papierkorb-behalten' : null, class: 'knopf', type: 'button',
+    onclick: () => { if (ausDetail) detailOeffnen(ausDetail.pfad); else d.close(); },
+  }, 'Behalten');
+  const entsorgen = async (grund) => {
+    d.close();
+    let r;
+    try {
+      r = await studio({ aktion: 'papierkorb', pfade, ...(grund ? { grund } : {}) });
+      stMelden([`${r.anzahl} in den Papierkorb gelegt.`, ...r.fehler].join(' '), !r.fehler.length);
+      if (ausDetail && r.anzahl > 0 && ST.bib) {
+        ST.bib.eintraege = ST.bib.eintraege.filter((x) => x.pfad !== ausDetail.pfad);
+      }
+      danach?.();
+    } catch (err) { stMelden(err.message); }
+    await stBibLaden(true);
+    rasterZeichnen();
+    if (ausDetail && r?.anzahl > 0 && !d.open && ST.liste.length) {
+      const nachbar = ST.liste.find((x) => x.pfad === ausDetail.nachbar)
+        || ST.liste[Math.min(Math.max(0, ausDetail.index), ST.liste.length - 1)];
+      detailOeffnen(nachbar.pfad);
+    }
+  };
+  const gruende = ausDetail ? h('p', { class: 'st-zeile st-ausschuss-zeile' },
+    h('span', { class: 'leise', text: 'Grund (optional, löscht direkt):' }),
+    ...AUSSCHUSS_GRUENDE.map((g) => h('button', {
+      type: 'button', class: 'knopf knopf-klein', 'data-ausschuss-grund': g.id, 'data-ausschuss-taste': g.taste,
+      onclick: () => entsorgen(g.id),
+    }, `${g.taste} ${g.name}`))) : null;
+  d.querySelector('video')?.pause();
   d.replaceChildren(
     h('h2', { id: 'dialog-titel', text: n === 1 ? 'In den Papierkorb legen?' : `${n} Dateien in den Papierkorb legen?` }),
     h('p', { text: 'Die Dateien und ihre Einstellungen (.json) kommen in den Windows-Papierkorb. Von dort lassen sie sich zurückholen.' }),
-    h('div', { class: 'dialog-knoepfe' },
-      h('button', { class: 'knopf', type: 'button', onclick: () => d.close() }, 'Behalten'),
+    gruende,
+    h('div', { class: 'dialog-knoepfe' }, behalten,
       h('button', {
-        class: 'knopf knopf-haupt', type: 'button',
-        onclick: async () => {
-          d.close();
-          try {
-            const r = await studio({ aktion: 'papierkorb', pfade });
-            stMelden([`${r.anzahl} in den Papierkorb gelegt.`, ...r.fehler].join(' '), !r.fehler.length);
-            danach?.();
-          } catch (err) { stMelden(err.message); }
-          await stBibLaden(true);
-          rasterZeichnen();
-        },
+        class: 'knopf knopf-haupt', type: 'button', onclick: () => entsorgen(),
       }, 'In den Papierkorb')));
   if (!d.open) d.showModal();
+  if (ausDetail) behalten.focus();
 }
 
 // ------------------------------------------------------------------ Großansicht
@@ -1408,9 +1736,11 @@ function vorlagenAus(i) {
 function wiederholbar(e) {
   const i = e.info || {};
   if (i.art === 'video_hochrechnen' && (!i.hochrechnen || !i.quell_sha256 || i.variation == null)) return 'Die gespeicherten Einstellungen oder die Prüfsumme des Ausgangsvideos fehlen; aus dem Original neu hochrechnen.';
-  if (VIDEO_HILFEN.includes(i.art) && i.art !== 'video_hochrechnen') return 'Rechnet aus demselben Video immer gleich; aus dem Original neu starten.';
+  if (i.art === 'video_gesicht' && (!i.gesicht || !i.quell_sha256 || !i.portraet || !i.portraet_sha256
+      || !i.spur_fingerabdruck || i.variation == null)) return 'Gespeicherte Daten fehlen. Bitte das Gesicht vom Original aus erneut verbessern.';
+  if (VIDEO_HILFEN.includes(i.art) && !VIDEO_WIEDERHOLBAR.includes(i.art)) return 'Rechnet aus demselben Video immer gleich; aus dem Original neu starten.';
   if (i.art === 'modell3d' && !i.stufe) return 'Zu diesem Modell ist die Detailstufe nicht bekannt; „Mit Änderungen“ geht.';
-  if (!i.prompt && !['modell3d', 'video_hochrechnen'].includes(i.art)) return 'Zu dieser Datei ist kein Prompt bekannt.';
+  if (!i.prompt && i.art !== 'modell3d' && !VIDEO_WIEDERHOLBAR.includes(i.art)) return 'Zu dieser Datei ist kein Prompt bekannt.';
   if (!ART[i.art] || i.art === 'video') return 'Die Art dieser Datei ist nicht bekannt; „Mit Änderungen“ geht.';
   if (istVideo(i.art) && !i.laenge_bilder) return 'Die Länge dieses Videos ist nicht bekannt; „Mit Änderungen“ geht.';
   if (!['bearbeiten', 'freistellen'].includes(i.art) && !(i.breite && i.hoehe)) return 'Die Größe ist nicht bekannt; „Mit Änderungen“ geht.';
@@ -1456,6 +1786,7 @@ async function wiederAnfrage(e, neueVariation) {
     ausformulieren_frei: i.art === 'bild' && i.ausformulieren_frei === true ? true : undefined,
     personen: i.art === 'pose' && i.personen === true ? true : undefined, // ältere Skelette: nur eine Person
     realismus: video && i.realismus === true ? true : undefined, // nur mit Realism-LoRA entstandene Videos (Stufe 3o)
+    gesicht: i.gesicht === true ? true : undefined,
     vae_dekoder: video ? i.vae_dekoder : undefined, // fehlt beim Original, bleibt es auch bei „Nochmal“ weg
     tauschen: i.art === 'video_referenz' && i.tauschen === true ? true : undefined, // Person tauschen (Stufe 3q)
     acc8: i.art === 'video_referenz' && i.acc8 === true ? true : undefined, // nur, wenn das Original mit ihr entstand
@@ -1463,6 +1794,8 @@ async function wiederAnfrage(e, neueVariation) {
     stufe: i.art === 'modell3d' ? i.stufe : undefined, modus: i.art === 'modell3d' ? i.modus : undefined, // 3D-Modell
   };
   if (i.art === 'video_hochrechnen') Object.assign(daten, { hochrechnen: i.hochrechnen, quell_sha256: i.quell_sha256 });
+  if (i.art === 'video_gesicht') Object.assign(daten, { gesicht: i.gesicht, quell_sha256: i.quell_sha256,
+    portraet: i.portraet, portraet_sha256: i.portraet_sha256, spur_fingerabdruck: i.spur_fingerabdruck });
   if (i.art === 'verbessern') {
     // Die Markierung steht in der Begleitdatei; die Bibliothek liefert sie nur auf Nachfrage.
     daten.maske = (await studio({ aktion: 'maske', pfad: e.pfad })).maske;
@@ -1612,7 +1945,7 @@ function formZeigen(text) {
 }
 
 async function mitAenderungen(e, ausformuliertNehmen = false) {
-  if (e.info?.art === 'video_hochrechnen') return;
+  if (VIDEO_WIEDERHOLBAR.includes(e.info?.art)) return;
   const i = e.info || {};
   const art = ART[i.art] && i.art !== 'video' ? i.art : (e.medium === 'video' ? 'video_text' : 'bild');
   const video = istVideo(art);
@@ -1689,12 +2022,15 @@ async function mitAenderungen(e, ausformuliertNehmen = false) {
   }
   if (art === 'video_referenz') ST.referenz = { genau: i.referenz_genau === 'max' ? 'max' : 'match', ton: i.ton_behalten !== false };
   if (video) $('#st-realismus').checked = i.realismus === true;
+  if (['video_bild', 'video_referenz'].includes(art)) ST.gesicht = i.gesicht === true;
   if (art === 'video_referenz') $('#st-tauschen').checked = i.tauschen === true;
   $('#st-zufall').checked = i.variation == null;
   $('#st-variation').value = i.variation ?? '';
   const ziel = zielProjekt(e);
   if ([...$('#st-projekt').options].some((o) => o.value === ziel)) $('#st-projekt').value = ziel;
   if (ROLLEN[art] && !['verbessern', 'freistellen', 'pose'].includes(art) && !wiederholbar(e)) ST.vorlagen = vorlagenAus(i);
+  $('#st-cfg').value = video ? '' : (i.cfg ?? '');
+  $('#st-negativ').value = video ? '' : (i.negativ || '');
   ST.extra = { cfg: video ? undefined : i.cfg || undefined, quelle: e.pfad };
   if (video) ST.extra.vae_dekoder = i.vae_dekoder; // auch fehlender Altwert hat Vorrang vor dem neuen Standard
   formZeigen(art === 'verbessern' && !aktuelleMaske() ? 'Einstellungen übernommen. Markiere die Stelle neu, dann „Erstellen“.'
@@ -1756,6 +2092,8 @@ function detailOeffnen(pfad) {
   const lora = `${i.acc8 ? ', mit 8-Schritt-LoRA' : i.dmad ? ', mit DMAD (4 Schritte)' : turbo}${i.details ? ', mit Detail-LoRA' : ''}${i.unzensiert ? ', mit Unzensiert-LoRA' : ''}${i.realismus ? ', mit Realism-LoRA' : ''}${i.tauschen ? ', Person getauscht' : ''}${i.vae_dekoder ? ', schnellere VAE (INT8)' : ''}`;
   const ohneStufe = i.art === 'pose' || i.verfahren === 'schnell'; // ohne Qwen gerechnet: keine Qualitätsstufe
   zeile('Qualität', i.schritte && !ohneStufe ? (i.qualitaet ? `${i.qualitaet} (${i.schritte} Schritte${lora})` : `${i.schritte} Schritte${lora}`) : null);
+  if (!video && !ohneStufe && !i.turbo && i.cfg != null) zeile('Genauigkeit (CFG)', stZahl(i.cfg));
+  if (i.cfg > 1) zeile('Vermeiden', i.negativ);
   if (i.art === 'verbessern') {
     const s = EIN()?.verbessern.staerken.find((x) => Math.abs(x.wert - i.staerke) < 1e-6);
     zeile('Wie viel ändern', s ? `${s.name}: ${s.text}` : i.staerke);
@@ -1777,9 +2115,10 @@ function detailOeffnen(pfad) {
     if (vorlagenAus(i).some((v) => v.rolle === 'clip')) zeile('Ton des ersten Clips', i.ton_behalten === false ? 'weggelassen' : 'behalten');
   }
   if (i.art === 'video_hochrechnen') zeile('Hochgerechnet', `${i.quell_breite} × ${i.quell_hoehe} → ${i.breite} × ${i.hoehe}, Ton aus dem Original`);
+  if (i.art === 'video_gesicht') zeile('Gesicht verbessert', gesichtDetail(i.gesicht, i.portraet));
   if (i.art === 'video_zeitlupe') zeile('Zeitlupe', `${stZahl(i.faktor)}-fach so lang (${i.quell_bilder} → ${i.laenge_bilder} Bilder, ohne Ton)`);
   if (i.art === 'video_freistellen') zeile('Freigestellt', `„${i.motiv}“ (${i.verfahren === 'kombi' ? 'SAM3 wählt aus, BiRefNet zieht die Kanten' : i.verfahren}), WebM mit Transparenz`);
-  if (!VIDEO_HILFEN.includes(i.art) || i.art === 'video_hochrechnen') zeile('Variationsnummer', i.variation);
+  if (!VIDEO_HILFEN.includes(i.art) || VIDEO_WIEDERHOLBAR.includes(i.art)) zeile('Variationsnummer', i.variation);
   zeile('Modell', i.modell ? i.modell + (i.int8 ? ' · INT8' : '') : null);
   zeile('Vorlagen', vorlagenText(i));
   zeile('Rechenzeit', i.rechenzeit_s ? dauer(i.rechenzeit_s) : null);
@@ -1793,6 +2132,16 @@ function detailOeffnen(pfad) {
   }
   const grund = wiederholbar(e);
   const was = video ? 'Video' : 'Bild';
+  const variationHaupt = !grund && !ohneStufe && (!VIDEO_HILFEN.includes(i.art) || i.art === 'video_hochrechnen');
+  const knopfVariation = stKnopf('Neue Variation',
+    async () => { await studio(await wiederAnfrage(e, true)); stMelden('Eine neue Variation wird erstellt.', true); d.close(); },
+    { id: 'st-detail-variation', haupt: variationHaupt, aus: !!grund || ohneStufe || i.art === 'video_gesicht',
+      titel: grund || (i.art === 'video_gesicht' ? '„Identisch wiederholen“ übernimmt die gespeicherte Variationsnummer.'
+        : ohneStufe ? 'Ohne Qwen gerechnet: jede Nummer ergibt dasselbe Ergebnis' : 'Gleiche Einstellungen, neue Variationsnummer – ergibt ein anderes Ergebnis (N)') });
+  const knopfWiederholen = stKnopf('Identisch wiederholen',
+    async () => { await studio(await wiederAnfrage(e, false)); stMelden(`Dasselbe ${was} wird noch einmal erstellt.`, true); d.close(); },
+    { id: 'st-detail-wiederholen', haupt: !variationHaupt, aus: !!grund,
+      titel: grund || 'Gleiche Einstellungen und gleiche Variationsnummer – ergibt dasselbe Ergebnis noch einmal' });
   const ziel = h('select', { 'aria-label': 'Zielprojekt' }, option('', 'Ohne Projekt'),
     ...(ST.stand?.projekte || []).filter((p) => !p.aus_2wild).map((p) => option(p.name, p.name)));
   const geh = (schritt) => { const n = liste[index + schritt]; if (n) detailOeffnen(n.pfad); };
@@ -1803,8 +2152,18 @@ function detailOeffnen(pfad) {
     stMelden(text, true);
     d.close();
   };
-  const hilfeZeile = video && /\.(mp4|mov)$/i.test(e.pfad) && (EIN()?.zeitlupe_verfuegbar || EIN()?.video_freistellen_verfuegbar || EIN()?.hochrechnen_verfuegbar)
+  const gesichtKnopf = video && /\.mp4$/i.test(e.pfad) && EIN()?.gesicht_verfuegbar
+    ? stKnopf('Gesicht verbessern', hilfe('video_gesicht', {}, 'Das Gesicht wird nachgerechnet (etwa 4 Minuten).'),
+      { aus: true, titel: 'Prüft Video und Porträt …' }) : null;
+  if (gesichtKnopf) {
+    studio({ aktion: 'gesicht_pruefen', pfad: e.pfad }).then((r) => {
+      gesichtKnopf.disabled = !r.moeglich;
+      gesichtKnopf.title = r.grund || GESICHT_KNOPF;
+    }).catch((err) => { gesichtKnopf.title = err.message; });
+  }
+  const hilfeZeile = video && /\.(mp4|mov)$/i.test(e.pfad) && (gesichtKnopf || EIN()?.zeitlupe_verfuegbar || EIN()?.video_freistellen_verfuegbar || EIN()?.hochrechnen_verfuegbar)
     ? [['Bearbeiten:',
+      ...(gesichtKnopf ? [gesichtKnopf] : []),
       ...(EIN()?.hochrechnen_verfuegbar ? [stKnopf('Hochrechnen 1080p',
         hilfe('video_hochrechnen', {}, 'Das Video wird hochgerechnet (1920 × 1088, etwa 6 Minuten).'),
         { titel: 'Rechnet das Video in 1920 × 1088 neu: viel schärfer, Ton bleibt. Nicht ganz originalgetreu – Gesichter oft glatter und jünger, kleine Gegenstände können sich ändern. Etwa 6 Minuten. Bis 5 s.' })] : []),
@@ -1899,16 +2258,14 @@ function detailOeffnen(pfad) {
     h('div', { class: 'st-detail-raster' },
       mediumBox,
       h('div', { class: 'st-detail-info' },
-        h('p', { class: 'st-detail-prompt', text: anzeigePrompt(i) || 'Zu dieser Datei ist kein Prompt bekannt.' }),
+        ...(i.art === 'video_gesicht' ? [] : [h('p', { class: 'st-detail-prompt', text: anzeigePrompt(i) || 'Zu dieser Datei ist kein Prompt bekannt.' })]),
         h('div', { class: 'st-zeile' },
-          stKnopf('Nochmal', async () => { await studio(await wiederAnfrage(e, false)); stMelden(`Dasselbe ${was} wird noch einmal erstellt.`, true); d.close(); },
-            { haupt: true, aus: !!grund, titel: grund || 'Gleiche Einstellungen und gleiche Variationsnummer' }),
-          stKnopf('Variation', async () => { await studio(await wiederAnfrage(e, true)); stMelden(`Eine neue Variation wird erstellt.`, true); d.close(); },
-            { aus: !!grund || ohneStufe,
-              titel: grund || (ohneStufe ? 'Ohne Qwen gerechnet: jede Nummer ergibt dasselbe Ergebnis' : 'Gleiche Einstellungen, neue Variationsnummer') }),
+          ...(variationHaupt ? [knopfVariation, knopfWiederholen] : [knopfWiederholen, knopfVariation]),
           stKnopf('Mit Änderungen …', async () => mitAenderungen(e),
-            { aus: !i.prompt || i.art === 'video_hochrechnen', titel: i.art === 'video_hochrechnen'
-              ? 'Für Hochgerechnet nicht verfügbar – Nochmal oder neu hochrechnen' : 'Alle Einstellungen ins Formular übernehmen' }),
+            { id: 'st-detail-aendern', aus: !i.prompt || VIDEO_WIEDERHOLBAR.includes(i.art), titel: i.art === 'video_gesicht'
+              ? 'Für „Gesicht verbessert“ bitte „Identisch wiederholen“ wählen oder vom Original aus starten.'
+              : i.art === 'video_hochrechnen' ? 'Für Hochgerechnet nicht verfügbar – Identisch wiederholen oder neu hochrechnen'
+                : 'Alle Einstellungen ins Formular übernehmen (M)' }),
           stKnopf('Prompt kopieren', async () => { await navigator.clipboard.writeText(i.prompt || ''); stMelden('Prompt kopiert.', true); },
             { aus: !i.prompt || i.art === 'pose' }),
           ...(i.art === 'bild' && i.prompt_ausformuliert ? [stKnopf('Ausformuliert übernehmen …', async () => mitAenderungen(e, true),
@@ -1919,13 +2276,34 @@ function detailOeffnen(pfad) {
         h('div', { class: 'st-zeile st-detail-ablage' }, ziel,
           stKnopf('Verschieben', async () => { await verschieben([e.pfad], ziel.value); d.close(); }),
           stKnopf('Im Ordner zeigen', () => studio({ aktion: 'zeigen', pfad: e.pfad })),
-          stKnopf('In den Papierkorb …', async () => papierkorbFragen([e.pfad]))))));
+          stKnopf('In den Papierkorb …', () => papierkorbFragen([e.pfad], null, {
+            pfad: e.pfad, nachbar: (liste[index + 1] || liste[index - 1])?.pfad || null, index,
+          }), { id: 'st-detail-papierkorb', titel: 'In den Papierkorb … (Entf)' })))));
   if (!d.open) d.showModal();
 }
 
 document.addEventListener('keydown', (ev) => {
   const d = $('#dialog');
-  if (!d.open || !d.classList.contains('st-detail') || /^(INPUT|SELECT|TEXTAREA|VIDEO)$/.test(document.activeElement?.tagName)) return;
+  if (!d.open) return;
+  const einzeltaste = !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && !ev.repeat;
+  if (d.classList.contains('st-papierkorb-dialog')) {
+    const grund = einzeltaste && AUSSCHUSS_GRUENDE.find((g) => g.taste === ev.key);
+    if (grund) {
+      ev.preventDefault();
+      d.querySelector(`[data-ausschuss-taste="${grund.taste}"]`)?.click();
+    }
+    return;
+  }
+  if (!d.classList.contains('st-detail') || /^(INPUT|SELECT|TEXTAREA|VIDEO)$/.test(document.activeElement?.tagName)) return;
+  if (einzeltaste) {
+    const id = { delete: '#st-detail-papierkorb', n: '#st-detail-variation', m: '#st-detail-aendern' }[ev.key.toLowerCase()];
+    const knopf = id && $(id);
+    if (knopf && !knopf.disabled) {
+      ev.preventDefault();
+      knopf.click();
+      return;
+    }
+  }
   if (ev.key.toLowerCase() === 'v' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && $('#st-vorher')) {
     ev.preventDefault();
     $('#st-vorher').click();
@@ -1934,10 +2312,6 @@ document.addEventListener('keydown', (ev) => {
   const index = ST.liste.findIndex((x) => x.pfad === ST.detail);
   const n = ev.key === 'ArrowRight' ? ST.liste[index + 1] : ev.key === 'ArrowLeft' ? ST.liste[index - 1] : null;
   if (n) { ev.preventDefault(); detailOeffnen(n.pfad); }
-});
-$('#dialog').addEventListener('close', () => {
-  $('#dialog video')?.pause();
-  ST.detail = null;
 });
 
 // ------------------------------------------------------------------ Ablauf
@@ -1972,6 +2346,21 @@ function stSchleife() {
 }
 
 $('#st-erstellen').addEventListener('click', erstellen);
+$('#dialog').addEventListener('close', () => {
+  if ($('#dialog').open) return;
+  $('#dialog video')?.pause();
+  ST.detail = null;
+});
+$('#st-sprech').addEventListener('click', () => sprechtextMarkieren($('#st-prompt')));
+$('#st-sprech-sprache').addEventListener('change', () => { sprechHinweisAktualisieren(); formMerken(); });
+looksZeichnen();
+$('#st-looks-gruppen').addEventListener('click', (ev) => {
+  const chip = ev.target.closest('.st-look-chip');
+  if (!chip) return;
+  const prompt = $('#st-prompt');
+  const neu = lookSchreiben(prompt.value, chip.dataset.lookGruppe, chip.dataset.lookId);
+  feldErsetzen(prompt, neu, neu.length);
+});
 $('#st-prompt').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) erstellen(); });
 $('#st-projekt-neu').addEventListener('click', projektNeu);
 // Szenenfolge: eine Szene anhängen und gleich in ihr Textfeld springen.
@@ -1986,6 +2375,8 @@ for (const r of document.querySelectorAll('input[name="st-art"]')) r.addEventLis
 for (const sel of ['#st-format', '#st-groesse', '#st-qualitaet', '#st-laenge', '#st-zufall', '#st-anzahl', '#st-breite', '#st-hoehe', '#st-projekt', '#st-staerke', '#st-details', '#st-durchsichtig', '#st-unzensiert', '#st-ausformulieren', '#st-realismus', '#st-tauschen', '#st-pruefen']) {
   $(sel).addEventListener('change', formAnpassen);
 }
+$('#st-gesicht').addEventListener('change', () => { ST.gesicht = $('#st-gesicht').checked; formMerken(); });
+$('#st-cfg').addEventListener('input', formAnpassen); // „Vermeiden“ und die Schätzung folgen gleich beim Tippen
 // Weiterführen: Die gewählte Länge gilt als Wunsch auch für andere Modi. Ein einzelner Clip wechselt beim Moduswechsel
 // seine Rolle (etwa Verlängern → Davor setzen); ein Schnitt, der zu einem anderen Clip gehörte, fällt dabei weg.
 $('#st-neu').addEventListener('change', () => {
@@ -2004,7 +2395,9 @@ $('#st-modus').addEventListener('change', () => {
 });
 for (const id of ['#st-schnitt-ende', '#st-schnitt-anfang']) $(id).addEventListener('change', formAnpassen);
 $('#st-prompt').addEventListener('input', rezeptHinweis); // vor formMerken, damit eine beendete Zuordnung mitgespeichert wird
-for (const id of ['#st-prompt', '#st-variation']) $(id).addEventListener('input', formMerken);
+$('#st-prompt').addEventListener('input', sprechHinweisAktualisieren);
+$('#st-prompt').addEventListener('input', looksAktualisieren);
+for (const id of ['#st-prompt', '#st-variation', '#st-negativ']) $(id).addEventListener('input', formMerken);
 // Beim Freistellen entscheidet der Text über das Verfahren (leer: schnell), also auch über Qualität und Zeitschätzung.
 $('#st-motiv').addEventListener('input', formAnpassen);
 $('#st-stelle').addEventListener('input', erstellenKnopf);

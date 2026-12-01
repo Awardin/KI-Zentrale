@@ -169,14 +169,26 @@
       <label class="st-feld" id="st-prompt-feld">Beschreibung
         <textarea id="st-prompt" rows="6"></textarea>
       </label>
+      <div class="st-zeile" id="st-sprech-zeile" hidden>
+        <button class="knopf knopf-klein" id="st-sprech" type="button" title="Markierten Wortlaut als Gesprochenes kennzeichnen. Ohne Markierung kommt eine leere Markierung an die Schreibmarke.">Als Sprechtext</button>
+        <select id="st-sprech-sprache" aria-label="Sprache des Sprechtexts" title="Englisch: nach dem Beispiel von 2Wild, im Studio noch nicht gemessen">
+          <option value="de">Deutsch</option><option value="en">Englisch</option>
+        </select>
+      </div>
+      <details class="st-looks" id="st-looks" open hidden>
+        <summary>Look-Bausteine <span class="leise" id="st-looks-zusammenfassung"></span></summary>
+        <div class="st-looks-gruppen" id="st-looks-gruppen"></div>
+        <p class="leise st-looks-hinweis" id="st-looks-hinweis" hidden></p>
+      </details>
       <label class="st-feld" id="st-motiv-feld" hidden>Was soll bleiben?
         <input id="st-motiv" type="text" maxlength="300" autocomplete="off"
           placeholder="leer: das Hauptmotiv, schnell (etwa 1 s) · z. B. „die Frau mit dem Hund“ (Qwen, 15–30 s)">
       </label>
       <p class="st-zeile st-vorschlaege" id="st-vorschlaege" hidden></p>
-      <p class="leise st-tipp" id="st-video-tipp" hidden>Gesprochenes schreibst du als
-        <code>&lt;d&gt;[Deutsch] …&lt;/d&gt;</code>, etwa 20–24 Wörter je 8 s. Verlange ein scharfes Bild; Wörter wie
-        Körnung, Dunst oder weich machen das Video weich.</p>
+      <p class="leise st-tipp" id="st-video-tipp" hidden>Gesprochenes: den Wortlaut markieren und „Als Sprechtext“ drücken –
+        daraus wird <code>&lt;d&gt;[Deutsch] Wortlaut&lt;/d&gt;</code>. In der eckigen Klammer steht nur die Sprache.
+        Richtwert 20–24 Wörter je 8 s. Verlange ein scharfes Bild; Wörter wie Körnung, Dunst oder weich machen das Video weich.</p>
+      <div class="st-hinweis" id="st-sprech-hinweis" role="status" hidden></div>
       <div class="st-zwei">
         <label class="st-feld" id="st-format-feld">Format <select id="st-format"></select></label>
         <label class="st-feld" id="st-groesse-feld" hidden>Größe <select id="st-groesse"></select></label>
@@ -186,6 +198,15 @@
         <label class="st-feld">Qualität <select id="st-qualitaet"></select></label>
         <label class="st-feld" id="st-modell-stufe-feld" hidden
           title="Fein: wie die Comfy-Org-Vorlage (700.000 Dreiecke, 2K-Texturen mit Normalen und Verschattung). Leicht: kleiner und schneller, für Webseiten und Apps.">Detailstufe <select id="st-modell-stufe"></select></label>
+      </div>
+      <div class="st-zwei" id="st-genau-feld" hidden>
+        <label class="st-feld"
+          title="Stärke der Textführung. Leer lassen rechnet wie bisher (1). Bei Werten über 1, etwa 2,5 oder 4, wird auch „Vermeiden“ berücksichtigt; das kostet etwa die doppelte Rechenzeit. Bessere Prompttreue oder genaue Stückzahlen sind nicht garantiert. Mit Turbo wirkt CFG nicht.">Genauigkeit (CFG)
+          <input type="number" id="st-cfg" min="1" max="20" step="0.5" autocomplete="off" placeholder="leer = wie bisher"></label>
+        <label class="st-feld" id="st-negativ-feld" hidden
+          title="Was nicht ins Bild soll. Wirkt erst mit CFG über 1; bei CFG 1 überspringt ComfyUI diesen Text.">Vermeiden
+          <input type="text" id="st-negativ" maxlength="2000" autocomplete="off"
+            placeholder="z. B. Schrift, Wasserzeichen, Rahmen"></label>
       </div>
       <div class="st-zwei" id="st-schnitt-feld" hidden>
         <label class="st-feld" id="st-schnitt-ende-feld"
@@ -212,6 +233,8 @@
       <label class="st-check" id="st-realismus-feld" hidden
         title="Realism-LoRA (fal): natürlichere Haut und Gesichter bei Personen, besonders in Nahaufnahmen und mit Referenzbild. In Räumen ohne Personen war sie schlechter (seltsame Kabel, Gestelle) – dort weglassen. Kostet keine Zeit.">
         <input type="checkbox" id="st-realismus"> Realistische Personen <span class="leise">(nur für Videos mit Menschen)</span></label>
+      <label class="st-check" id="st-gesicht-feld" hidden>
+        <input type="checkbox" id="st-gesicht"> Gesicht verbessern</label>
       <label class="st-check" id="st-tauschen-feld" hidden
         title="Character-Swap-LoRA (Akatz Labs): ersetzt eine Person im Clip „Video 1“ durch die Person aus „Bild 1“; Raum, Kamera, Bewegung und alle anderen Personen bleiben. Braucht genau einen Clip und ein Bild der neuen Person. Am besten mit dem Vorschlag „Person tauschen“ (englische Vorlage).">
         <input type="checkbox" id="st-tauschen"> Person tauschen <span class="leise">(eine Person im Clip durch Bild 1 ersetzen)</span></label>

@@ -576,7 +576,7 @@ class Zentrale:
 
     def konfig(self):
         felder = ('id', 'art', 'gruppe', 'name', 'untertitel', 'wofuer', 'farbe', 'bedarf_mib', 'bedarf_geschaetzt',
-                  'karten', 'bedarf_je_karte_mib', 'bedarf_gesamt_mib', 'bedarf_hinweis')
+                  'karten', 'bedarf_je_karte_mib', 'bedarf_gesamt_mib', 'bedarf_hinweis', 'ausgeblendet')
         eintraege = []
         for e in self.cfg['eintraege']:
             x = {f: e[f] for f in felder if f in e}

@@ -4985,6 +4985,52 @@ Starttermin, keine Zahlen und keine Heilaussagen. Am Studio wurde dafür nichts 
   und Werkstatt (Gesicht verbessern, Bausteine, Cloud, 3D-Figur; Abnahme teils offen) samt STUDIO.md und deren Specs.
   Bau-Worktree `ki-zentrale-flyx` und Zweig `bau/flyx-eintrag` entfernt.
 
+## Nur noch Flash-Next und Concept sichtbar, ungenutzte Modelle auf D (01.12.2026)
+
+- **Anlass:** Sascha: „alle 27 und 35 B usw können auf D verschoben werden, da ich diese nicht nutze … visuell aus
+  der Werkstatt streichen und nur bei Bedarf wieder reaktivieren, weil ich eh nur das beste Modell nehme: Flash Next
+  und das neue heute getestete Modell“. Gewählt: 27B/35B/4B-Gruppe plus Edge0 verschieben (Ornith bleibt auf C),
+  „Ausblenden, zuschaltbar“.
+- **Ausblenden** ([SPEC-modelle-ausblenden.md](SPEC-modelle-ausblenden.md), gebaut von Codex Sol xhigh in einer Runde,
+  Thread 01a230fb-52e6-7920-ba2a-c6c6fec6dbf6): Feld `"ausgeblendet": true` in `zentrale/config.json` bei 17 Einträgen
+  (NInfer 1/2, Ornith Q4/Q5/Q6/PolyStrata, Edge0, Inkling, Qwen 27B IQ3_S/unzensiert/Unsloth, DaisyRose, Concept
+  llama.cpp, Apex 35B und Miniplus, beide 4B-3D-Coder). Die Zentrale zeigt sie in einem zugeklappten Abschnitt
+  „Weitere Modelle (ausgeblendet, N)“ ganz unten, startbar wie bisher; läuft ein ausgeblendeter Eintrag, steht er
+  in seiner normalen Gruppe. Sichtbar bleiben Flash-Next, Concept FLYX, LightOnOCR, ComfyUI, Fibo und DSH. Die
+  Werkstatt bietet ausgeblendete Modelle nur an, solange sie geladen sind, und kennt jetzt `flyx-concept-27b` als
+  lokales Modell. `/api/konfig` reicht das Feld durch (einzige Abweichung von der Spec, nötig). Zum Reaktivieren
+  `ausgeblendet` entfernen bzw. den Abschnitt aufklappen. Tests: Zentrale 223, Werkstatt 527 grün; im Browser geprüft
+  (zwei Sprachmodelle sichtbar, 17 im zugeklappten Abschnitt).
+- **Verschoben nach `D:\LLM-lokal\Testmodelle`** (Kopie mit SHA-256 beim Schreiben, danach alle 23 großen Dateien neu
+  eingelesen und gegen die Download-Prüfsummen geprüft, 0 Fehler): Qwen3.8-27B-DFlash2, Qwen3.8-27B-GSQ-RCO (in den
+  vorhandenen Ordner, Prüfsummen als `sha256-IQ3_S.txt`), Qwen3.8-27B-abliterated, Qwen3.8-27B (Unsloth),
+  DaisyRose-27B, Apex-35B, Inkling-2-Mini, Qwen3.5-4B-3D-Coder, Qwen3.5-4B-GLB-3D-Coder, Edge0-145B-q3k – zusammen
+  239 GB. Die ausgeblendeten Einträge und die Strata-Einstellungen von Edge0/Inkling zeigen weiter auf C: zum
+  Reaktivieren den Ordner nach `C:\LLM\models` zurückkopieren. Ornith (Ollama 107 GB, Strata 72 GB, 122B 143 GB),
+  NInfer (in `Documents\Codex\…`), DeepSeek-ISTA und Maya bleiben, wo sie sind.
+- **Concept-Bildteil** `mmproj-Qwen3.8-27B-BF16.gguf` vorher in `C:\LLM\models\Qwen-Concept-27B` kopiert (SHA-256
+  13cb7beb…3e16), beide Concept-Einträge zeigen dorthin. FLYX über die Zentrale neu gestartet (128K), Bildtest
+  richtig („Rot“).
+- **Originale auf C noch da:** Der Befehlswächter sperrt rekursives Löschen unter `C:\LLM\models`; Sascha löscht die
+  zehn Ordner und `Qwen-Concept-27B\qwen-concept-27b-Q4_K_M.gguf.parts` (16,8 GB) selbst.
+- **DSH Desktop** (`~\.dsh\profiles\desktop\cordis.patch.yml`, Sicherung `.vor-ausblenden-<Zeit>` daneben): Anbieter
+  nur noch Strata Flash-Next, neu „Qwen Concept 27B – FLYX (Suprim)“ (Modelle 128K und 256K; FLYX nimmt jeden
+  Modellnamen an) und OpenRouter. Die zehn übrigen Anbieter liegen zum Zurückkopieren in
+  [zentrale/dsh-anbieter-ausgeblendet.yml](zentrale/dsh-anbieter-ausgeblendet.yml). Das Headless-Profil (NInfer,
+  Strata) ist unverändert.
+
+## Studio: Durchsatz, Sprechtext-Hilfe, P3-Rezepte & Look-Bausteine + Cloud-Spec APPROVED (01.12.2026)
+
+- **Anlass:** Nach Rücksprache zwischen Gemini (Head-KI), Fable (`high`) und Astra (`xhigh`) zu den beiden Higgsfield-/Werkstatt-Chats hat Sascha alle drei Pakete freigegeben und nach Abnahme das Live-Schalten, Committen sowie den Start von Cloud-Scheibe S3a beauftragt.
+- **Eingebaut & live geschaltet ([SPEC-studio-durchsatz-und-looks.md](SPEC-studio-durchsatz-und-looks.md), gebaut von Codex Sol 6.2 `xhigh` im Worktree `ki-zentrale-durchsatz`):**
+  1. **Sprechtext-Hilfe (`<d>[Deutsch|English] …</d>`):** Knopf „Als Sprechtext“ + Sprachwahl unter `#st-prompt` und je Szene, Hinweise mit Direkt-Reparatur („Richten“ bei `<d>[Wortlaut</d>`, „Beste nehmen“ bei DMAD/„Schnell“ mit Sprache, Wortmengen-Richtwert).
+  2. **Großansicht & Tasten:** „Neue Variation“ (`N`) als Hauptknopf vorn, „Identisch wiederholen“, „Mit Änderungen …“ (`M`), „In den Papierkorb …“ (`Entf`), sauber abgestimmt auf `video_gesicht`.
+  3. **Weiterblättern & Ausschussgrund:** Nach Löschen aus der Großansicht öffnet automatisch die nächste Datei; Fokus liegt auf „Behalten“ (`Entf` + `Enter` behält); Tasten `1`–`5` (`Hände`, `Gesicht`, `Schrift`, `Aufbau`, `Sonstiges`) speichern kompakte Metadaten ohne Prompt in `werkstatt\daten\studio_ausschuss.jsonl`.
+  4. **P3-Bearbeiten-Vorschläge:** `Studio-Porträt aus Selfie` (`hoch45`) und `Farbstimmung ändern` (`vorlage`) in `VORSCHLAEGE`.
+  5. **10 P1-Look-Bausteine für „Neues Bild“:** 3× Licht, 6× Farbe (inkl. Schwarzweiß), 1× Schärfe als einklappbare Chip-Leiste unter `#st-prompt` (`Strg+Z`-fähig, sichtbarer `Look: …`-Anhang).
+  - **Abnahme:** Zentrale 223/223, Werkstatt 572/572 (inkl. 12 neuer Tests in `test_studio_durchsatz.py`), `test_gesicht_werkzeug.py` 11/11 im ComfyUI-venv sowie Headless-Edge-DOM-Prüfung bestanden. Live-GPU-Abnahme von „Gesicht verbessern“ bleibt offen, solange `FLYX 128K` die Suprim hält.
+- **Cloud-Spezifikation ([SPEC-studio-cloud.md](SPEC-studio-cloud.md)):** Nach Einarbeitung der C0-/Reel-Befunde (`preis_art: fest|bis_zu`, `buchung_ab: annahme|abschluss`, 25/40-min-Fristen, Seedance-`adaptive`) und Gegenlese-Runden 4–5 mit Astra `xhigh` (`01a2311c-6317-7ee3-b1f3-412e53f5c934`) **`VERDICT: APPROVED`**. Sascha hat Schätzgrenzen + Vorkasse-Guthaben sowie Scheibe S3a am 01.12.2026 freigegeben.
+
 ## Offen
 
 - **Flash-Next auf zwei RTX 3090: bessere Möglichkeiten? (Recherche 24.11.2026, nichts geändert):** Anlass: Video

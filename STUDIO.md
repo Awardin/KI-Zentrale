@@ -59,6 +59,11 @@ verbessern (gemalt oder per Wort, auf Wunsch mit Vorbild) · freistellen · Pose
 weiterführen (verlängern, davor setzen, zwei Clips verbinden, Schleife schließen) · Szenenfolge (mehrere Szenen
 hintereinander, Szene für Szene geprüft).
 
+**Statuszeile (korrigiert 12.11.2026):** Die mögliche Parallelität zählt nur tatsächlich erreichbare ComfyUI-Prozesse.
+Ein konfigurierter, aber ausgeschalteter Prozess – etwa Prozess 3 ohne RTX 3080 – erhöht sie nicht. Mit den beiden
+laufenden Prozessen steht dort „Bis zu zwei Aufträge“, jeweils bei genügend freiem Grafikspeicher. Die Anzahl
+tatsächlich rechnender Aufträge kommt weiterhin aus den Warteschlangen.
+
 ## 2. Starten
 
 - **Sascha:** „Modellzentrale starten“, dort **Bild & Video** starten (die Zentrale prüft den Platz auf den Karten);
@@ -88,6 +93,16 @@ hintereinander, Szene für Szene geprüft).
 | Video weiterführen (`video_weiter`, seit 27.09.2026) | ein Studio-Video verlängern, ein Stück davor setzen, zwei Clips mit einem neuen Übergang verbinden oder zur Schleife schließen; der Clip bleibt unverändert | nur aus der Bibliothek: `ausgang` (Clip davor) und/oder `ziel` (Clip danach), je nach `modus` | wie die Clips; neues Stück 3,5–14,3 s, fertiges Video bis 60 s |
 | 3D-Modell (`modell3d`, seit 11.10.2026, Stufe 3t) | ein texturiertes 3D-Modell (GLB) mit Pixal3D – aus einem Drehblatt mit vier Ansichten (Vorschlag „Drehblatt“), aus Einzelansichten oder aus einem einzelnen Bild; dazu ein Drehteller als Vorschau-Video | 1 (`vorlage`: Drehblatt, erkannt an Breite ≥ 3 × Höhe, oder ein Bild) **oder** `vorn` (Pflicht), `links`, `hinten`, `rechts` | kein Format; Detailstufe `fein` oder `leicht`; Ergebnis `Modell_…glb` + `Modell_…mp4` (gleicher Stamm) |
 
+In der **Großansicht** startet „Neue Variation“ (`N`) mit einer neuen Variationsnummer. „Identisch wiederholen“
+übernimmt die gespeicherte Nummer. Bei „Gesicht verbessert“ steht nur die identische Wiederholung zur Verfügung.
+„Mit Änderungen …“ (`M`) übernimmt die Einstellungen ins Formular, wenn es diese Art unterstützt.
+
+`Entf` öffnet „In den Papierkorb …“. Der Fokus liegt auf „Behalten“, und `Enter` bringt dieselbe Datei zurück.
+Nach dem Löschen öffnet sich die nächste Datei der gefilterten Bibliothek oder am Ende die vorherige.
+Die Tasten `1`–`5` löschen mit einem optionalen Grund: Hände, Gesicht, Schrift, Aufbau, Sonstiges.
+Das Studio speichert den Grund nach erfolgreichem Löschen mit relativer Datei, UTC-Zeit und kompakten
+Modelldaten in `werkstatt\daten\studio_ausschuss.jsonl`.
+
 ### Bearbeiten im Detail
 
 - Vorlagen im Text als „Bild 1“, „Bild 2“ … ansprechen (Qwen sieht sie intern als `<image1>`, `<image2>`; beides
@@ -109,8 +124,8 @@ hintereinander, Szene für Szene geprüft).
 - **Stelle per Wort** (seit 27.09.2026, `stelle`): statt zu malen im Feld „Oder Stelle per Wort finden“ sagen, was
   neu entstehen soll, etwa „hand“, „face“, „cup“; mehrere gleiche Dinge mit Anzahl: „hand:2“. SAM3 sucht die Stelle beim
   Erstellen (etwa 1 s). Englisch ist verlässlich, Deutsch nur teilweise: „Hund“, „Fahrrad“, „Hand“ gingen, „Liege“
-  fand die Therapeutin. Eine gemalte Markierung hat Vorrang. Die gefundene Maske steht in der Begleitdatei; „Nochmal“
-  nimmt sie wieder, „Mit Änderungen“ öffnet sie im Markier-Fenster zum Nacharbeiten.
+  fand die Therapeutin. Eine gemalte Markierung hat Vorrang. „Identisch wiederholen“ nutzt die gefundene Maske aus der
+  Begleitdatei. „Mit Änderungen“ öffnet sie im Markier-Fenster zum Nacharbeiten.
 - Geprüft am echten System: „hand:2“ fand beide Hände der Therapeutin (`Verbessert_00010_`), „hand“ die Hand im Schoß
   (`_00011_`); beide Masken lagen genau auf den Händen. Ist die Hand schon gut, zeichnet Qwen sie nur leicht nach
   (0,01–0,24 % der Pixel geändert). Liegen zwei Stellen weit auseinander, wird das ganze Bild als Ausschnitt gerechnet.
@@ -166,7 +181,7 @@ hintereinander, Szene für Szene geprüft).
   ganz durchsichtige Stellen sind weiß hinterlegt wie beim Freistellen. Danach Schleier 0,1–0,4 % (`Bild_00075_`,
   `Bild_00078_`).
 - Ausgabe: PNG mit Alphakanal; Export als WebP behält die Transparenz, JPEG zeigt Weiß (`studio.py export`).
-- „Nochmal“ und „Mit Änderungen“ übernehmen das Häkchen. Für Bearbeiten gibt es das Häkchen nicht; dort „Freistellen“
+- „Identisch wiederholen“ und „Mit Änderungen“ übernehmen das Häkchen. Für Bearbeiten gibt es das Häkchen nicht; dort „Freistellen“
   auf das Ergebnis anwenden.
 - **Gleich in der richtigen Größe erzeugen:** 4 MP geht (2048², `Bild_00079_`, 31,5 s, sauber; der Tassenboden
   reichte bis an den unteren Bildrand). Durchsichtige Bilder nicht weiterbearbeiten: Hochskalieren und Umfärben ergaben
@@ -252,6 +267,16 @@ hintereinander, Szene für Szene geprüft).
 - **Personen, die sprechen:** Qualität „Beste“ (20 Schritte), nicht „Schnell“. Mit DMAD hallt die Stimme wie in einem
   gekachelten Raum und das Mundinnere ist falsch (Hörprobe 29.10.2026); das Bild ist gleichwertig. Der Skill nimmt bei
   `<d>…</d>` im Prompt seit 29.10.2026 selbst „Beste“. Ohne Sprache (Hintergrund, Bewegung) bleibt „Schnell“ richtig.
+- **Stimme ohne Mundbewegung** (Lippen-Test 26.11.2026, Projekt „Lippen-Test“, Video aus Bild, Hoch 9:16 höchste
+  Auflösung, „Schnell beste“, Nummern 101/102): `Say: <d>…</d>` ohne Sprecher und Sprachkennung gegen die Form des
+  H3-Leitfadens mit Sprecherkennung („The woman from the image (S1) … says: `<d>[English] …</d>` Her lips move in sync
+  with every word.“), dazu nur `<d>…</d>` ohne „Say:“ und ohne Sprecher. Mund bewegt sich 6 von 6 mit der Stimme, in
+  allen drei Formen; bei einer Person in Nahaufnahme braucht es keine Sprecherangabe. Die Leitfaden-Form brachte keinen
+  Gewinn, aber Nebenwirkungen: „zoom out“ 2 von 2 nicht befolgt (einmal hineingezoomt), einmal wechselte die Kleidung
+  und das Haar zerfloss. In den älteren Studio-Videos mit genanntem Sprecher („Sie sagt: …“) bewegt sich der Mund in
+  allen geprüften (6 Nahaufnahmen, 15 Halbnah). **Nicht automatisch ergänzen**; keine Sätze über Lippen, kein „(S1)“,
+  den Sprecher nennen, wenn mehr als eine Person im Bild ist. Saschas eigene Fälle (etwa die Hälfte nur Stimme, eigene
+  Startbilder) sind damit nicht erklärt.
 
 ### Videos weiterführen im Detail (seit 27.09.2026)
 
@@ -361,11 +386,11 @@ hintereinander, Szene für Szene geprüft).
 - **Geht:** Haare, Haut, Augen, Fensterkreuze, Bäume viel schärfer; Bildaufbau, Bewegung und Mundformen bleiben.
 - **Geht nicht ganz:** originalgetreu – bei 91 % Neurechnen werden Gesichter oft glatter und jünger (wie stark,
   schwankt mit der Variationsnummer), kleine Gegenstände können sich ändern (Monstera → Palme, Kerze → Pflanze).
-  „Nochmal“ ergibt fast dasselbe Video, nicht bitgleich (PSNR 35,6 dB). „Mit Änderungen“ gibt es hier nicht.
+  „Identisch wiederholen“ ergibt fast dasselbe Video, nicht bitgleich (PSNR 35,6 dB). „Mit Änderungen“ gibt es hier nicht.
 - Grenzen: nur Videos mit Ton, 17k+5 Bilder, bis 5 s (124 Bilder); nur Prozess 1 über beide 3090, Modell nie auf der
   Monitorkarte; braucht ≥ 36 GiB freien Commit-Spielraum (sonst wartet der Auftrag). 6 min für 5 s.
 - Schnittstelle: `art: 'video_hochrechnen'`, `vorlagen: [{art: 'bibliothek', pfad, rolle: 'original'}]`, optional
-  `variation`; „Nochmal“ schickt `hochrechnen`, `prompt`, `variation`, `quell_sha256` mit. Status:
+  `variation`; „Identisch wiederholen“ schickt `hochrechnen`, `prompt`, `variation`, `quell_sha256` mit. Status:
   `hochrechnen_verfuegbar`. Befunde: PLAN.md, „Video hochrechnen“ und Test A.
 
 ### Zeitlupe im Detail (seit 09.10.2026)
@@ -462,6 +487,43 @@ hintereinander, Szene für Szene geprüft).
 | Schnell | 4 | aus Text bzw. Bild seit 11.10.2026 mit **DMAD** (`dmad`): natürliche, matte Haut, halbe Zeit von 8 Schritten – für Videos **ohne Sprache**; **bei Sprache nicht** (Hörprobe 29.10.2026: Stimme hallt wie in einem gekachelten Raum, Mundinneres falsch); mit Referenz Turbo-LoRA |
 | Schnell+ · Schnell beste | 6 · 8 | mit Turbo-LoRA von LightX2V (automatisch bis 8 Schritte); mit Referenz und 8 Schritten die 8-Schritt-LoRA (`acc8`) |
 | Mittel · Gut · Beste | 12 · 16 · 20 | ohne Turbo; „Mittel“ kann weich wirken, „Gut“ fast wie „Beste“. **„Beste“ für Personen, die sprechen** (seit 29.10.2026 Standard des Skills bei `<d>…</d>`; 3,5–4 min je 5 s bei 960 × 544) |
+
+### Genauigkeit (CFG) im Detail (seit 12.11.2026)
+
+- **Feld „Genauigkeit (CFG)“** im Neu-Formular bei Neu, Bearbeiten und Verbessern. Leer lassen rechnet wie bisher mit
+  CFG 1 (`studio.cfg` in `werkstatt\config.json`). Ein Wert über 1 verstärkt die Textführung; bessere Prompttreue
+  oder exakte Stückzahlen sind dadurch nicht garantiert. Daneben erscheint dann **„Vermeiden“**
+  (Negativtext, bis 2000 Zeichen); bei CFG 1 überspringt ComfyUI ihn ganz (`comfy/samplers.py`).
+- **Preis:** positiver und negativer Text rechnen je Schritt in einem Stapel, die Rechenzeit verdoppelt sich etwa.
+  Die Zeitschätzung der Oberfläche berücksichtigt das und lernt in einer eigenen Gruppe nach (`cfg` als letztes Teil
+  des Schlüssels, `zeit_gruppe` im Dienst und `zeitGruppe` in `studio.js`).
+- **Wo es nicht wirkt:** Turbo (Bilder) und alle Videos führen mit `BasicGuider` nur den positiven Text – dort bleibt
+  CFG 1, das Feld ist ausgeblendet. Pose, schnelles Freistellen (BiRefNet) und 3D-Modell rechnen nicht mit Qwen.
+  Beim Freistellen mit Qwen ist der Negativtext fest leer (feste Anweisung), das Feld bleibt deshalb aus.
+- **Alte Aufträge bleiben gleich:** „Nochmal“ übernimmt `cfg` und `negativ` aus der Begleitdatei, ohne Angabe bleibt
+  CFG 1. Die Auftragsfelder gab es schon vorher; neu sind Formular, Schätzung und die Tests.
+- **Formular merken:** CFG und Negativtext bleiben beim Neuladen erhalten, auch ein bewusst geleerter CFG-Wert.
+  Bei Turbo und Videos bleiben die Felder ausgeblendet und werden nicht mitgeschickt.
+- **Skill:** `studio.py bild "…" --qualitaet standard --cfg 2,5 --vermeiden "Schrift, Wasserzeichen"` (auch
+  `bearbeiten` und `verbessern`); Komma und Punkt werden akzeptiert (`2,5` = `2.5`). `--cfg` mit Turbo und
+  `--vermeiden` ohne `--cfg` über 1 brechen mit einer Erklärung ab.
+- **Gemessen (12.11.2026, Projekt „CFG-Test“, 1328², Standard, gleiche Nummer je Prompt):** drei Prompts – Apfelreihe
+  (Anzahl/Position/Farbe), Schild (wörtlicher Text), Praxisecke (Ausschlüsse) – je CFG 1 / 2,5 / 4, dazu Praxisecke
+  CFG 4 mit „Vermeiden“. Rechenzeit CFG 1 ≈ 17–21 s, CFG 2,5/4 ≈ 30–32 s: die Verdopplung stimmt.
+
+  | Prompt | CFG 1 | CFG 2,5 | CFG 4 | Treue |
+  |---|---|---|---|---|
+  | Apfelreihe: 3 Äpfel rot/grün/gelb von links, Löffel links, Serviette rechts | 21,3 s | 32,3 s | 32,2 s | bei allen voll treu |
+  | Schild: „PRAXIS OS“ / „Raum 12“ | 17,3 s | 31,8 s | 30,4 s | Text bei allen exakt |
+  | Praxisecke: Regal mit drei Handtüchern, keine Poster/Personen | 19,7 s | 32,2 s | 32,2 s | Anzahl bei allen falsch (6–7 statt 3), Rest treu |
+
+  Praxisecke CFG 4 mit „Vermeiden“ (Schrift, Poster, Rahmen, Personen): 32,4 s, inhaltlich wie CFG 4 – die verbotenen
+  Dinge fehlten schon bei CFG 1, es gab nichts zu entfernen. **Befund:** Bei diesen Prompts war CFG 1 schon weitgehend
+  treu; der eine Restfehler (genaue Stückzahl) bleibt bei allen CFG-Werten – CFG ist kein Garant für exakte Anzahlen.
+  Ein Gewinn bei Prompttreue oder Ausschlüssen ist mit dieser Reihe nicht nachgewiesen. Technisch wird der
+  Negativtext bei CFG über 1 berücksichtigt; eine zuverlässige Ausschlusswirkung ist damit nicht belegt.
+  Für eine Qualitätsabnahme bleiben tatsächlich misslungene Prompts mit mehreren Variationsnummern sowie
+  Bearbeiten und Verbessern zu prüfen.
 
 ### Schneller rechnen (seit 26.09.2026)
 
@@ -602,6 +664,8 @@ Für Agenten: Text übernehmen, anpassen, mit den genannten Einstellungen schick
 | Figur in neue Szene | `bearbeiten`, Vorlage 1 = Porträt der Figur (frontal, Brustbild), Format der Szene (Standard `quer169`) | Die Frau aus Bild 1 **behandelt in einem hellen, modernen Behandlungsraum die Schulter eines Patienten (Mitte 50, mitteleuropäisch, kurze graue Haare, hellgraues T-Shirt), der auf einer Behandlungsliege aus hellem Holz sitzt. Sie steht seitlich hinter ihm, beide Hände liegen auf seiner rechten Schulter, sie blickt freundlich zu ihm**. Gesicht, Frisur, Haarfarbe und Kleidung der Frau genau wie in Bild 1. Halbnahe Aufnahme, die Kamera steht vor den beiden auf Brusthöhe, das Gesicht der Frau ist gut zu sehen. Fotorealistisch, weiches Fensterlicht, natürliche Hauttextur, ohne Schrift. – Haltung, Blick, Kamera und weitere Personen genau beschreiben (Befunde unten) |
 | Person einsetzen | `bearbeiten`, Vorlage 1 = Szene, Vorlage 2 = Person, wie Vorlage 1 | Ersetze **die Frau** in Bild 1 durch die Person aus Bild 2. Gesicht, Haare und Kleidung wie in Bild 2; Umgebung, Licht und Bildausschnitt wie in Bild 1. |
 | Kopf tauschen | `bearbeiten`, Vorlage 1 = Bild, das bleibt, Vorlage 2 = Kopf, wie Vorlage 1 | Ersetze den Kopf der Person in Bild 1 durch den Kopf der Person aus Bild 2: Gesicht, Frisur und Haarfarbe wie in Bild 2. Körper, Kleidung, Haltung, Umgebung und Licht bleiben wie in Bild 1; der Kopf passt in Größe und Blickrichtung zum Körper. – Übernimmt oft Blick und Lächeln des Porträts; **bei mehreren Personen „Kopf nach Vorbild“** nehmen (einmal fehlte der zweiten Person der Kopf, Abschnitt 8) |
+| Studio-Porträt aus Selfie | `bearbeiten`, Vorlage 1 = Selfie oder Alltagsfoto, Hochformat 4:5 (`hoch45`) | Mache aus der Person in Bild 1 ein professionelles Studio-Porträt: Brustbild vor einem schlichten hellgrauen Studiohintergrund, die Person trägt **ein dunkelblaues Poloshirt**, weiches Studiolicht von vorn links, Schärfe auf den Augen, freundlicher, ruhiger Ausdruck. Gesicht, Frisur, Haarfarbe, Alter und Statur bleiben genau wie in Bild 1. |
+| Farbstimmung ändern | `bearbeiten`, Vorlage 1 = Foto, Wie Vorlage 1 (`vorlage`) | Gib dem Foto **eine warme Farbstimmung in Bernstein- und Brauntönen: warme Mitteltöne, leicht angehobene Schatten, sanfter Kontrast**. Jedes Detail, alle Personen und Gegenstände und der Bildaufbau bleiben genau gleich. |
 | Farbe ändern | `bearbeiten`, wie Vorlage 1 | Ändere die Farbe **des Kleides zu einem gedeckten Stahlblau (#4A6FA5)**. Stoff, Falten, Licht und alles andere bleiben genau gleich. – Farbe **mit Namen** nennen, Hex nur in Klammern |
 | Andere Perspektive | `bearbeiten`, wie Vorlage 1 | Zeige dieselbe Szene **aus einem tiefen Blickwinkel: Die Kamera steht knapp über dem Boden und blickt nach oben**. Personen, Kleidung, Umgebung und Licht bleiben gleich. |
 | Gegenstand ersetzen | `bearbeiten`, wie Vorlage 1 | Ersetze **die Tasse durch ein Glas Wasser**, in gleicher Größe und Lage und im gleichen Licht. Alles andere bleibt genau gleich. |
@@ -613,6 +677,9 @@ Für Agenten: Text übernehmen, anpassen, mit den genannten Einstellungen schick
 | Freistellen | `freistellen` mit Beschreibung (Qwen); das Studio setzt ein: | Isolate the main subject: keep only **{motiv}**, exactly as it is. Remove everything else completely, including the whole background and the ground, so that the background is fully transparent. Output a PNG image with a transparent background. (ohne Beschreibung rechnet BiRefNet ohne Text; ältere Aufträge ohne Beschreibung: „the main subject“) |
 | Wunsch ausformulieren | `bild` mit `ausformulieren: true`; das Studio setzt ein: | Systemtext aus der offiziellen ComfyUI-Vorlage `image_qwen_image_2_1_t2i` (englisch, rund 10 300 Zeichen, `werkstatt\ausformulieren_t2i.txt`: acht Schritte, ein englischer Absatz, sichtbare Texte in ihrer Sprache) + der Wunsch als Nutzertext; das Sprachmodell antwortet ohne Nachdenken (`<think>` leer) |
 | Durchsichtiger Hintergrund | `bild` mit `durchsichtig: true`; das Studio setzt ein: | This is an RGBA format image with transparency. **{beschreibung}**. The image has an alpha channel and a transparent background. (Beschreibung deutsch oder englisch; ein Punkt am Ende fällt weg) |
+
+In Probe P3 (29.11.2026) schnitten „Studio-Porträt aus Selfie“ und „Farbstimmung ändern“ je 4 von 4 Mal besser ab als
+ein einfacher Satz. Beim Farbwechsel blieben Hände, Gesichter und Haltung in allen vier Fällen erhalten. Saschas Urteil steht aus.
 
 Weitere geprüfte Anwendungen ohne eigenes Rezept: freigestelltes Motiv in eine neue Szene setzen („Setze die Frau
 aus Bild 1 an einen Sandstrand bei Sonnenuntergang. Die Frau, ihr Kleid und ihre Haltung bleiben genau gleich; Licht
@@ -702,9 +769,11 @@ Befunde zu „Figur in neue Szene“ und „Logo aufbringen“ (24.09.2026, Turb
   (dort nicht getestet). Mit einer Figur als Vorlage kommt das Aussehen aus dem Bild; das Rezept „Figur in neue Szene“
   nennt seit 08.10.2026 auch beim Patienten „mitteleuropäisch“ (2 von 2 wie beschrieben, `Bearbeitet_00001_`–`_00002_`).
   Automatisch in jeden Prompt eingefügt wird nichts.
-- **Kein Negativ-Prompt:** Das Studio rechnet mit CFG 1, dabei überspringt ComfyUI den Negativ-Prompt ganz (geprüft
-  im Quelltext, `comfy/samplers.py`). Das Feld „Vermeiden“ ist deshalb seit 24.09.2026 entfernt; ältere Bilder behalten
-  ihren Eintrag in der `.json`. Ausschlüsse in den Haupttext schreiben: „ohne Schrift, ohne Logos, ohne Wasserzeichen“.
+- **Negativtext nur mit CFG über 1:** Standard ist CFG 1, dabei überspringt ComfyUI den Negativ-Prompt ganz (geprüft
+  im Quelltext, `comfy/samplers.py`). Das Feld „Vermeiden“ war deshalb von 24.09. bis 12.11.2026 entfernt. Seit
+  12.11.2026 gibt es das Feld „Genauigkeit (CFG)“ (Abschnitt 4): steht dort mehr als 1, erscheint „Vermeiden“ und
+  wirkt. Ohne das Feld bleiben Ausschlüsse im Haupttext: „ohne Schrift, ohne Logos, ohne Wasserzeichen“. Ältere
+  Bilder behalten ihren Eintrag in der `.json`.
 - Mehrteilige Layouts **nummerieren** („von links nach rechts: 1. …, 2. …“) – dann hält Qwen Reihenfolge und Anzahl.
 - Beim Bearbeiten sagen, was **gleich bleibt** („Alles andere bleibt genau gleich“) und Dinge benennen, die leicht
   verloren gehen („der runde graue Ring am Reißverschluss bleibt“, „er trägt eine Lederhose über der Jeans“).
@@ -767,13 +836,32 @@ Befunde zu „Figur in neue Szene“ und „Logo aufbringen“ (24.09.2026, Turb
   gaps“, „exactly one laptop and one smartphone“), mit „Only the quoted words appear as text …“ schließen. Deutsch
   brachte im selben Aufbau Kleinschrift und Extra-Kacheln (Abschnitt 6, Moodboard).
 - Gleicher Stil über mehrere Bilder: denselben Stil-Zusatz an jeden Prompt hängen (Licht, Farbwelt, Kamera, Stimmung).
+- Bei „Neues Bild“ ohne durchsichtigen Hintergrund schalten die **Look-Bausteine** unter der Beschreibung je einen
+  Zusatz für Licht, Farbe und Schärfe. Der englische `Look: …`-Anhang ist im Prompt sichtbar und lässt sich mit
+  `Strg+Z` zurücknehmen. Ein weiterer Klick auf einen aktiven Baustein entfernt ihn aus dem Anhang.
+- **Geprüfte Look-Zusätze** (Probe P1, 29.11.2026, verblindet, je 4 von 4 bzw. 3 von 4 erkannt und mit neuem Motiv
+  bestätigt; PLAN.md): englisch als ` Look: <Text>.` ans Ende des Prompts.
+  Licht: `warm low sunlight of the golden hour, long soft shadows` · `low-key lighting, mostly shadow, one small key
+  light` · `a strong light behind the subject, a glowing rim and flare`.
+  Farbe: `teal shadows and warm orange skin tones` · `warm amber and brown tones` · `cold blue and steel-gray tones` ·
+  `earthy ochre, olive and rust tones` · `soft pastel colors, low contrast` – Qwen färbt dabei auch Wände und Möbel in
+  dieser Farbwelt. Schärfe: `aperture f/1.4, shallow depth of field, creamy bokeh`.
+  Schwarzweiß gelingt mit `a black-and-white photograph, monochrome` (4 von 4; `black and white` allein nicht).
+  Kombinieren als `Look: <Licht>; <Farbe>.`: Licht blieb 20 von 24, Farbe 19 von 24 Mal erkennbar; die offene Blende
+  geht in der Kombination meist unter (3 von 16) – sie wirkt nur allein. Widersprüchliche Paare (goldene Stunde + kühl
+  blau) verlieren einen Teil. Immer hinten anhängen (vorn: Teal 0 von 2). Englisch lassen (deutsch 10 von 12,
+  „Bernsteintöne“ 0 von 2). Mit „Wunsch ausformulieren“ bleibt der Zusatz wirksam (4 von 4).
+  Was nicht trägt, steht in Abschnitt 8.
 - **Mehrere Szenen (Szenenfolge, Video):** gemeinsamer Teil = Figuren, Ort, Licht, Stil, Kameraabstand; Szene = Handlung,
   Kamera, Gesprochenes. Gesprochenes nie in den gemeinsamen Teil (sonst sagt die Figur es in jeder Szene).
 - Mehrere Variationen (`anzahl` 2–4) und die beste nehmen; Feinkorrekturen danach mit Bearbeiten oder Verbessern.
 
 **Videos (MiniMax-H3)**
 - Beschreiben: wer zu sehen ist, wie der Ort aussieht, was geschieht, was die Kamera tut, was gesagt wird.
-- Gesprochenes als `<d>[Deutsch] …</d>`, 20–24 Wörter je 8 s; „scharfes Bild“ verlangen.
+- Gesprochenes markieren und „Als Sprechtext“ drücken. Die Sprachwahl setzt `<d>[Deutsch] …</d>` oder
+  `<d>[English] …</d>`. Ohne Auswahl setzt der Knopf eine leere Markierung an die Schreibmarke.
+  In der Szenenfolge steht der Knopf in jeder Szene. Die Hinweise zeigen fehlerhafte Markierungen, die Wortmenge
+  (etwa 20–24 Wörter je 8 s) und bei „Schnell“ die Möglichkeit zum Wechsel auf die beste Stufe.
 - Für Hintergrundvideos auf Webseiten: ruhige, gleichmäßige Bewegung (langsame Kamerafahrt), keine Schnitte, kein
   Gesprochenes; der Ton wird beim Export entfernt.
 - **Weiterführen:** Ort, Personen und Licht wie im Clip beschreiben, dazu, was als Nächstes geschieht. Die Bewegung
@@ -786,6 +874,8 @@ Befunde zu „Figur in neue Szene“ und „Logo aufbringen“ (24.09.2026, Turb
 
 | Versuch | Ergebnis |
 |---|---|
+| **Look-Zusätze nach Freefield/Higgsfield, die bei Qwen nicht tragen** (Probe P1, 29.11.2026, als ` Look: <Text>.`, je 2 Motive × 2 Nummern, verblindet; PLAN.md) | **Brennweiten** (`24mm`, `35mm`, `50mm`, `85mm perspective`, `extreme macro detail`) und **Kameratypen** (`8K digital cinema`, `full-frame digital`, `70mm film`, `16mm film`): nicht wiedererkennbar (0–2 von 4; 24 mm 3 von 4, aber nicht bestätigt). **Licht:** `the subject in silhouette …` ergab nie eine Silhouette, `two soft lights crossing …` und `lit only by practical lamps …` 0 von 4, `soft daylight from a single window …` 2 von 4. **Farbe:** `black and white` ließ das Porträt farbig (0 von 4), `bleach-bypass` 2 von 4, `faded film colors …` nicht bestätigt. **Schärfe:** `f/4` 2 von 4, `f/11` 0 von 4. **Objektiv:** `anamorphic widescreen look …` 3 von 4 Bilder mit schwarzem Rahmen oder starker Vignette; `tilt-shift`, `vintage`, `halation` nicht verlässlich. Eigener Wortlaut `bright, even, soft studio light, clean and friendly`: Personen lächeln in die Kamera statt zu handeln („friendly“ weglassen) |
+| **Lange Vorlagentexte beim Bearbeiten gegen einen einfachen Satz** (Probe P3, 29.11.2026, Projekt „Look-Probe“, Turbo, je 2 Eingaben × 2 Nummern, verblindet bewertet; PLAN.md) | **Packshot** und **Produkt in der Hand**: kein Gewinn, ein Satz genügt („Stelle das Produkt aus Bild 1 vor einen dunkelgrauen Hintergrund.“, „Eine Hand hält das Produkt aus Bild 1 in einer Küche.“ – beide 4 von 4, Etikett blieb). **Hautretusche:** der lange Text („… Poren bleiben sichtbar, keine glatte Plastikhaut …“) glättete stärker als „Verbessere die Haut der Person.“ (0 von 4 gegen 4 von 4; auch der kurze Satz nimmt etwas Struktur weg). **Produkt-Makro** aus einem Produktfoto: nur ein näherer Ausschnitt, kein Makro (1 von 4 bzw. 0 von 4). **„Ersetze die behandelnde Person in Bild 1 durch die Person aus Bild 2“:** einmal Rollen vertauscht (ersetzt wurde die Patientenrolle), sonst Blick in die Kamera – Personen mit Aussehen benennen (Rezept „Person einsetzen“) |
 | **Eigenes Edit-LoRA „Garten-OS-Stil“ v1** (12.10.2026, AI Toolkit, 20 Paare Foto → Illustration, Rang 64, 512 px, 1.000 Schritte; PLAN.md, Stufe 5) | kein Gewinn: Schon die Anweisung allein liefert denselben Stil wie die Trainingsziele (Foto + Stilvorlage) – auch bei Trainingspaaren sind Ziel, „ohne LoRA“ und LoRA praktisch gleich. Mit LoRA (alle Stände 250–1.000, Turbo und 20 Schritte) eher weicher und gemalter, Farben etwas näher am Foto. Nicht übernommen; stattdessen Rezept „Als Garten-Illustration“ |
 | **LightX2V fl2v 4-step v1.2 768p** bzw. **DMAD lora critic** als „Schnell“ (11.10.2026) | LightX2V schliert bei 960 × 544 (auf 1344 × 768 trainiert) und sprach einmal „Lacken“ statt „Nacken“; DMAD lora critic ließ in 1344 × 768 eine Bank mitten auf der Laufbahn auftauchen. Geladen bleiben beide, genutzt wird DMAD full critic |
 | **DMAD („Schnell“) bei Sprechszenen** (29.10.2026, Therapeutin aus Startbild `Bild_00136_`, 960 × 544, Realism-LoRA, Nummern 11/12, gegen 20 Schritte) | Bild gleichwertig, aber die Stimme hallt wie in einem gekachelten Raum und das Mundinnere ist falsch (Hörprobe Sascha; gemessen 4 dB leiser). Für Sprache „Beste“; DMAD bleibt für Videos ohne Sprache (`Video-Real-A-…` gegen `-B-…` in „Werkstatt-Abnahme“) |
@@ -799,7 +889,7 @@ Befunde zu „Figur in neue Szene“ und „Logo aufbringen“ (24.09.2026, Turb
 | **Übung mit Gerät nur aus Text** (Frau mit Übungsband) | unbrauchbar: Band quer über den Augen, zweites Band vor der Brust, Schlaufen um die Handgelenke; auch Rückenansichten mit herumhängenden Schlaufen. Stattdessen Foto der Übung als Vorlage (Abschnitt 7) |
 | **Muster aus einer flachen Mustervorlage** auf eine Wand übertragen | 0 von 7: Qwen gibt nur das Muster aus (deutsch, englisch, „Bild 1/2“, `<image1>/<image2>`, „replace the texture …“) |
 | **Hex-Code allein** für Farben | unzuverlässig: #B03A2E wurde Oliv, #4A6FA5 grelles Petrol; deutsch „Hex-Farbe B03A2E“ wurde Blau. Mit Farbnamen stimmte es |
-| **Negativ-Prompt** (früheres Feld „Vermeiden“) | wirkt bei CFG 1 nicht; Feld entfernt (Abschnitt 7) |
+| **Negativ-Prompt bei CFG 1** (früheres Feld „Vermeiden“) | wirkt nicht: ComfyUI überspringt ihn ganz. Seit 12.11.2026 mit „Genauigkeit (CFG)“ über 1 wieder nutzbar (Abschnitt 4) |
 | Detail-LoRA auf **sauberen** Bildern | verändert Inhalt (Grasstreifen im Weg); nur für schwache Fotos |
 | **8 MP** | laut Quelle Layoutfehler; Studio begrenzt auf 4,3 MP |
 | Vorlage klein lassen, nur die Fläche vergrößern (Workflow Ep33) | ein Viertel schneller, aber Gesichtsausdruck weicht ab; nicht übernommen |
@@ -826,7 +916,8 @@ Befunde zu „Figur in neue Szene“ und „Logo aufbringen“ (24.09.2026, Turb
 - Jede Datei landet direkt im Projektordner (ComfyUI schreibt dorthin; keine Kopien). Namen: `Bild_#####_.png`,
   `Bearbeitet_…`, `Verbessert_…`, `Freigestellt_…`, `Pose_…`, `Video_…mp4`.
 - `<datei>.json` daneben (bei eigenen Bildern zusätzlich im PNG als Eintrag „werkstatt“, bei Videos im MP4): `art`,
-  `prompt`, `negativ`, `variation`, `schritte`, `qualitaet`, `turbo`, `details`, `schnell`, `int8`, `durchsichtig`,
+  `prompt`, `negativ`, `variation`, `schritte`, `qualitaet`, `cfg` (Genauigkeit, leer bei Videos und ohne Qwen),
+  `turbo`, `details`, `schnell`, `int8`, `durchsichtig`,
   `ausformulieren` + `prompt_ausformuliert`, `verfahren` (`schnell` = BiRefNet), `personen` (Pose-Skelett aller
   Personen), `breite`/`hoehe`, `groesse_von`,
   `aufloesung`, `motiv`, `staerke`, `maske`, `stelle` (Wort, mit dem die Maske gefunden wurde), `vorlagen` (Pfad und
@@ -836,17 +927,17 @@ Befunde zu „Figur in neue Szene“ und „Logo aufbringen“ (24.09.2026, Turb
   `modus`, `clip_bilder` (Länge des neu gerechneten Clips), `neu_bilder` (davon im fertigen Video), `neu_sekunden`
   (Wunsch), `schnitt_ende`/`schnitt_anfang` (weggelassene Bilder) und `quellen` (Pfad, Bildzahl und SHA-256 jedes
   Clips); `laenge_bilder` ist dort die Länge des fertigen Videos.
-- **Nochmal** = gleiche Einstellungen und gleiche Variationsnummer = dieselben Pixel bzw. bei Videos Paket für Paket
+- **Identisch wiederholen** = gleiche Einstellungen und gleiche Variationsnummer = dieselben Pixel bzw. bei Videos Paket für Paket
   dieselbe Bild- und Tonspur (auch nach einem Neustart von ComfyUI); neu sind nur Auftragsnummer und Quelle in den
   eingebetteten Daten (geprüft 27.09.2026: `Video_00006_` → `_00017_`, weitergeführt `Video_00010_` → `_00016_`, beide
   mit voller Rechenzeit, also wirklich neu gerechnet; die Doppel liegen im Papierkorb). Hat ComfyUI das Ergebnis noch,
   meldet das Studio „gibt es schon“ statt einer Kopie.
-  **Variation** = neue Nummer. **Mit Änderungen** füllt das Formular mit allen Einstellungen.
+  **Neue Variation** = neue Nummer. **Mit Änderungen** füllt das Formular mit allen Einstellungen.
 - Neue Funktionen wirken nur auf ausdrücklichen Wunsch (`turbo`, `details`, `aufloesung`, `groesse_von`,
-  `durchsichtig`, `schnell`, `int8`, `verfahren`, `stelle`, `ausformulieren`, `personen`); ältere Bilder bleiben bei „Nochmal“
-  gleich (geprüft zuletzt 27.09.2026: `Bild_00076_` → `Bild_00083_` pixelgleich und weiter BF16; ausformuliert
+  `durchsichtig`, `schnell`, `int8`, `verfahren`, `stelle`, `ausformulieren`, `personen`); ältere Bilder bleiben bei
+  „Identisch wiederholen“ gleich (geprüft zuletzt 27.09.2026: `Bild_00076_` → `Bild_00083_` pixelgleich und weiter BF16; ausformuliert
   `Bild_00081_` → `Bild_00084_` gleicher Text, gleiche Pixel). Eine per Wort gefundene Maske steht in der Begleitdatei;
-  „Nochmal“ nimmt sie wieder, statt neu zu suchen. „Nochmal“ eines weitergeführten Videos nimmt dieselbe Clip-Länge
+  „Identisch wiederholen“ übernimmt sie und bei einem weitergeführten Video dieselbe Clip-Länge
   (ohne neue Rundung) und die Prüfsummen der Clips mit: Wurde ein Clip inzwischen ersetzt (ComfyUI vergibt den Namen
   der jüngsten Datei nach dem Papierkorb neu), bricht der Auftrag mit Hinweis ab, statt still ein anderes Video
   weiterzuführen.
@@ -889,7 +980,9 @@ Projekt), `anzahl` 1–4 (nur mit zufälliger Nummer), `variation` (feste Nummer
 20, 30, 40; Videos 4–20), `turbo: true` (Bilder; setzt 6 Schritte), `schnell: true` und `int8: true` (alle
 Qwen-Bildarten, nur wenn `schnell_verfuegbar` bzw. `int8_verfuegbar`; sonst still ignoriert – für neue Aufträge immer
 mitschicken; `schnell: true` seit 17.10.2026 auch für alle MiniMax-Videoarten einschließlich `video_weiter` und
-`folge_neu`, wenn `video_schnell_verfuegbar`; „Nochmal“ nur, wenn das Original es hatte), `negativ` (wirkungslos, s. o.),
+`folge_neu`, wenn `video_schnell_verfuegbar`; „Nochmal“ nur, wenn das Original es hatte), `cfg` und `negativ` (Genauigkeit, seit 12.11.2026: `cfg` über 0 bis 20, leer = Standard 1; nur Bilder ohne Turbo –
+bei Turbo, Videos, Pose und schnellem Freistellen wirkungslos, beim Freistellen mit Qwen ist der Negativtext fest
+leer. `negativ` wirkt nur mit `cfg` über 1, bis 2000 Zeichen),
 `vorlagen: [{"art": "bibliothek"|"datei", "pfad": "<Projekt>/<Datei>" | "C:\\…\\bild.jpg", "rolle": …}]`.
 Je Art zusätzlich: `bild` → `breite`, `hoehe`, `durchsichtig: true` (`prompt` = nur das Motiv) oder
 `ausformulieren: true` (`prompt` = kurzer Wunsch; Fehler, wenn nicht `ausformulieren_verfuegbar`; mit `durchsichtig`
@@ -950,9 +1043,11 @@ Ergebnis in `dateien` (relativ zu `C:\Workstation\Arbeitsmaterial\Studio`).
 **Zeitschätzung lernt nach** (seit 09.10.2026): Die Schätzung zählte nur die Rechenschritte; Text-Encoder, Vorlagen
 und Dekodieren fehlten. Gemessen an 150 eigenen Aufträgen lag sie bei neuen Bildern mit Turbo um den Faktor 1,35 zu
 niedrig, beim Bearbeiten wie Vorlage 1 in 2 MP um 2,2, beim Verbessern mit Vorbild um 1,8. Jetzt rechnet die Werkstatt
-je Gruppe (Art, wie Vorlage 1 oder Format, Zahl der Vorlagen, Turbo, Ausformulieren) den Median gemessen/geschätzt
+je Gruppe (Art, wie Vorlage 1 oder Format, Zahl der Vorlagen, Turbo, Ausformulieren, seit 12.11.2026 CFG über 1) den
+Median gemessen/geschätzt
 ihrer letzten 120 fertigen Bildaufträge ein (ab 3 Aufträgen je Gruppe, sonst den Median aller; begrenzt auf 0,5–4).
-Danach lagen die Schätzungen bei 0,74–1,0 der gemessenen Zeit. Videos mit Referenz zählen seitdem die Bilder ihrer Clips
+Danach lagen die Schätzungen bei 0,74–1,0 der gemessenen Zeit. CFG über 1 verdoppelt die geschätzte Rechenzeit
+(positiver und negativer Text je Schritt in einem Stapel) und lernt in einer eigenen Gruppe nach. Videos mit Referenz zählen seitdem die Bilder ihrer Clips
 und die Referenzbilder mit (vorher fehlten sie: „Person tauschen“ geschätzt 2, gemessen 7–8 min). Videos mit schnellerer
 Aufmerksamkeit (seit 17.10.2026) lernen ihre Sekunden je Schritt getrennt; ohne eigene Läufe gilt
 `video.schnelle_aufmerksamkeit.zeitfaktor` (0,6) auf die übrigen.
@@ -1060,8 +1155,8 @@ Alle Abläufe baut `werkstatt\studio.py` aus ComfyUI-Kernknoten (keine Zusatzkno
 setzen `SelectModelDevice`, `SelectCLIPDevice` und `SelectVAEDevice` (`mit_geraeten`; Vorgabe ohne Wahl in
 `studio.geraete`).
 
-- **Neues Bild** (`bild_graph`): `CLIPTextEncode` → `EmptySD3LatentImage` → `KSampler` (Euler, simple, CFG 1,
-  Seed = Variationsnummer) mit `ModelSamplingAuraFlow` Shift 3,1 → `VAEDecode` → `SaveImage`.
+- **Neues Bild** (`bild_graph`): `CLIPTextEncode` → `EmptySD3LatentImage` → `KSampler` (Euler, simple, CFG aus dem
+  Auftrag, Standard 1, Seed = Variationsnummer) mit `ModelSamplingAuraFlow` Shift 3,1 → `VAEDecode` → `SaveImage`.
 - **Bearbeiten**: `TextEncodeQwenImage21` mit bis zu 10 Vorlagen; `resolution` ist das Pixelbudget (1024/1440/2048,
   Seitenverhältnis von Bild 1), das Latent kommt aus Bild 1; bei `groesse_von: format` eine eigene Fläche
   (`EmptySD3LatentImage`).

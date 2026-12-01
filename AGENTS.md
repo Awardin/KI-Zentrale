@@ -199,6 +199,12 @@ Ebenen-Layouts im Atelier (Thumbnail, Flyer, Social) und Fibo 2.0 – nur nicht-
   Strata-Reserven seit 01.12.2026 `--vram-reserve-mib 1800` (FE) / `--vram-reserve-later-mib 1000` (Suprim) in allen
   Einstellungen beider Installationen, Bedarf 22.700 FE + 23.200 Suprim, geprüft ohne Auslagerung. PLAN.md 01.12.2026,
   [SPEC-flyx.md](SPEC-flyx.md).
+- **Ausgeblendete Einträge** (01.12.2026, Sascha nutzt nur Flash-Next und Concept FLYX): `"ausgeblendet": true` in
+  `zentrale/config.json` legt einen Eintrag in den zugeklappten Abschnitt „Weitere Modelle“ der Zentrale und aus der
+  Modellwahl der Werkstatt (außer er ist geladen). Die Modelle von 27B/35B/4B-Einträgen, Inkling und Edge0 liegen in
+  `D:\LLM-lokal\Testmodelle\<Ordner>`: Reaktivieren nur auf Saschas Wunsch, Ordner nach `C:\LLM\models` zurückkopieren
+  (SHA prüfen), `ausgeblendet` entfernen, DSH-Anbieter aus `zentrale\dsh-anbieter-ausgeblendet.yml` zurückholen.
+  [SPEC-modelle-ausblenden.md](SPEC-modelle-ausblenden.md), PLAN.md 01.12.2026.
 - **Zwei RTX 3090, freie Kartenwahl** (Stufe 6, 14.10.2026, Auftrag Sascha): NInfer, LightOnOCR und ComfyUI nehmen die
   engste passende Karte (Monitorkarte nur bis 2 GiB Rest), Ornith verteilt Ollama (Gesamtbedarf), Strata braucht beide.
   Das Studio wählt je Auftrag: Bild ganz auf einer Karte, sonst geteilt; Videos seit Stufe 8 ganz auf einer Karte,

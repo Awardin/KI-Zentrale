@@ -322,12 +322,13 @@ geht, Dauer und die Schnittstelle stehen ausführlich in **[STUDIO.md](STUDIO.md
   - Bearbeiten: bis zu 10 Vorlagen aus der Bibliothek („Als Vorlage“, ohne Kopie) oder „Aus Datei …“; die erste
     bestimmt Seitenverhältnis und Ausschnitt, „↑“ holt eine andere nach vorn. „Größe“: wie Vorlage 1, 2 MP oder 4 MP
     (hochskalieren) oder ein Format. Häkchen „Details auffrischen“ nur für schwache Fotos.
-  - Neu: Häkchen „Durchsichtiger Hintergrund“ für ein Motiv ohne Hintergrund (PNG, nur das Motiv beschreiben);
+  - Neu: einklappbare **Look-Bausteine** unter der Beschreibung (3× Licht, 6× Farbe inkl. Schwarzweiß, 1× Schärfe)
+    hängen geprüfte englische `Look: …`-Zusätze sichtbar an den Prompt an (`Strg+Z`-fähig); Häkchen „Durchsichtiger Hintergrund“ für ein Motiv ohne Hintergrund (PNG, nur das Motiv beschreiben);
     Häkchen „Wunsch ausformulieren lassen“: ein lokales Sprachmodell schreibt aus einem kurzen Wunsch die ausführliche
     Beschreibung (15–34 s statt 7 s; „ohne Schrift“ dazuschreiben, wenn keine gewünscht ist). Formate bis Banner 3:1
     und Panorama 4:1.
   - Neue Bildaufträge rechnen mit den INT8-Fassungen von Qwen und der schnelleren Aufmerksamkeit, etwa doppelt so
-    schnell bei gleicher Qualität (Turbo-Bild 1328² ~7 s); „Nochmal“ älterer Bilder bleibt wie damals.
+    schnell bei gleicher Qualität (Turbo-Bild 1328² ~7 s); „Identisch wiederholen“ älterer Bilder bleibt wie damals.
   - Ein Feld „Vermeiden“ gibt es nicht mehr (es wirkte bei CFG 1 nicht); Ausschlüsse in die Beschreibung schreiben.
 - **Verbessern:** Bild wählen (Großansicht „Stelle verbessern …“ oder „Aus Datei …“), die Stelle im eigenen Fenster
   markieren (Pinsel/Radierer B/E, Größe [ ], Mausrad zoomt, rechte Maustaste oder Leertaste verschiebt, Strg+Z/Y,
@@ -336,8 +337,8 @@ geht, Dauer und die Schnittstelle stehen ausführlich in **[STUDIO.md](STUDIO.md
   Freiwillig ein **Vorbild für die Stelle** (Porträt, Logo, Produktfoto; „Aus Datei …“ oder in der Großansicht „Für
   die Stelle“), im Text „Bild 2“; Vorschläge „Kopf/Logo/Gegenstand nach Vorbild“ (seit 05.10.2026, STUDIO.md).
   Ergebnis ist eine neue Datei `Verbessert_…png`; das Original bleibt unverändert.
-- **Videos mit Personen:** Häkchen „Realistische Personen“ (Realism-LoRA, seit 05.10.2026) für natürlichere Haut und
-  Gesichter; bei Räumen ohne Personen weglassen.
+- **Videos mit Personen & Sprache:** Häkchen „Realistische Personen“ (Realism-LoRA, seit 05.10.2026) für natürlichere Haut und
+  Gesichter; bei Räumen ohne Personen weglassen. Knopf „Als Sprechtext“ unter der Beschreibung (bzw. in jeder Szene) setzt markierten Wortlaut in `<d>[Deutsch] …</d>` oder `<d>[English] …</d>` und warnt vor Klammerfehlern, Überlänge und „Schnell“ (DMAD) bei Sprache.
 - **Szenenfolge** (Video, seit 05.10.2026): oben den gemeinsamen Teil (Figuren, Ort, Licht, Stil), darunter die Szenen mit
   Länge; „Szenenfolge starten“. Nach jeder Szene oben in der Bibliothek „Passt“ oder „Nochmal“ (oder Häkchen „Nach
   jeder Szene prüfen“ weg, dann läuft alles durch). Heraus kommt ein Video mit allen Szenen. „Realistische Personen“
@@ -369,9 +370,7 @@ geht, Dauer und die Schnittstelle stehen ausführlich in **[STUDIO.md](STUDIO.md
 - **Bibliothek** (rechts): alle Bilder und Videos, neueste zuerst; Suche in Prompts, Filter nach Projekt und
   Bild/Video. Laufende und wartende Aufträge stehen als Kacheln vorn, mit Fortschritt und „Abbrechen“; fehlgeschlagene
   mit „Wiederholen“. Ältere Dateien ohne `.json` werden aus ihren Metadaten erschlossen.
-- **Großansicht** (Kachel anklicken, ← → blättern): alle Einstellungen, „Nochmal“ (gleiche Nummer), „Variation“ (neue
-  Nummer), „Mit Änderungen …“ (füllt das Formular), „Prompt kopieren“, „Verschieben“, „Im Ordner zeigen“, „In den
-  Papierkorb …“.
+- **Großansicht** (Kachel anklicken, ← → blättern): alle Einstellungen, **„Neue Variation“** (`N`, neue Nummer, Hauptknopf), **„Identisch wiederholen“** (gleiche Nummer; Hauptknopf bei „Gesicht verbessert“ und Pose), **„Mit Änderungen …“** (`M`, füllt das Formular), „Prompt kopieren“, „Verschieben“, „Im Ordner zeigen“, **„In den Papierkorb …“** (`Entf`, Fokus auf „Behalten“, Tasten `1`–`5` für optionalen Ausschussgrund nach `werkstatt\daten\studio_ausschuss.jsonl`, danach öffnet automatisch die nächste Datei).
   - „Bearbeiten:“ „Stelle verbessern …“, „Freistellen“, „Hochskalieren“ (nächste Stufe, die größer ist als das Bild),
     „Pose-Skelett“, „Als Vorlage“; bei freigestellten und durchsichtig erzeugten Bildern nur „Als Vorlage“, bei einem
     Pose-Skelett nur „Als Pose-Vorlage“. Ausformulierte Bilder zeigen die Beschreibung unter „Ausformuliert“.

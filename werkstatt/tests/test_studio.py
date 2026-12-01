@@ -227,6 +227,58 @@ class Ablauf(unittest.TestCase):
         self.assertEqual((b['art'], b['prompt'], b['negativ'], b['vorlagen']), ('bearbeiten', 'Ein ruhiger Raum', 'unscharf', ['v.png']))
 
 
+class Genauigkeit(unittest.TestCase):
+    """CFG über 1 (Feld „Genauigkeit“): führt das Modell stärker am Text und lässt „Vermeiden“ wirken."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.wurzel = os.path.join(self.tmp.name, 'Studio')
+        os.makedirs(self.wurzel)
+        cfg = {'studio': dict(S, ordner=self.wurzel)}
+        zc = {'eintraege': [{'art': 'comfy', 'comfy_port': 1, 'name': 'ComfyUI',
+                             'studio_ordner': os.path.join(self.tmp.name, '2wild'), 'bedarf_je_karte_mib': 20000}]}
+        with mock.patch('threading.Thread'):
+            self.s = studio.Studio(cfg, zc, self.tmp.name, lambda t: None, mock.MagicMock())
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_graph_mit_cfg_und_negativ(self):
+        g = studio.bild_graph(dict(EINSTELLUNG, cfg=2.5, negativ='Schrift, Wasserzeichen'), S, 'Praxis/Bild')
+        self.assertEqual(g['8']['inputs']['cfg'], 2.5)
+        self.assertEqual(g['5']['inputs']['text'], 'Schrift, Wasserzeichen')
+        self.assertEqual(studio.einstellungen_aus_graph(g)['cfg'], 2.5)
+
+    def test_turbo_fuehrt_ohne_cfg(self):
+        e = dict(EINSTELLUNG, cfg=4.0, turbo=True, schritte=6)
+        g = studio.bild_graph(e, S, 'Praxis/Bild')
+        self.assertEqual((g['8']['class_type'], g['42']['class_type']), ('SamplerCustomAdvanced', 'BasicGuider'))
+        self.assertFalse(studio.cfg_wirkt(e))
+
+    def test_auftrag_ohne_angabe_wie_bisher(self):
+        bild = {'art': 'bild', 'prompt': 'x', 'breite': 1328, 'hoehe': 1328}
+        with mock.patch.object(self.s, 'comfy_zustand', return_value={'laeuft': True, 'ordner_ok': True}):
+            j = self.s._finden(self.s.erzeugen(bild)[1]['neu'][0])
+            self.assertEqual((j['cfg'], j['negativ']), (1.0, ''))
+            j = self.s._finden(self.s.erzeugen(dict(bild, cfg=4, negativ=' Schrift '))[1]['neu'][0])
+            self.assertEqual((j['cfg'], j['negativ']), (4.0, 'Schrift'))
+            self.assertEqual(self.s._meta(j)['cfg'], 4.0)
+            for wert in (-1, 21):
+                self.assertEqual(self.s.erzeugen(dict(bild, cfg=wert))[0], 400)
+            self.assertEqual(self.s._finden(self.s.erzeugen(dict(bild, cfg=0))[1]['neu'][0])['cfg'], 1.0)  # 0 = nicht gesetzt
+            v = self.s._finden(self.s.erzeugen({'art': 'video_text', 'prompt': 'x', 'breite': 960, 'hoehe': 544,
+                                                'cfg': 4, 'negativ': 'Schrift'})[1]['neu'][0])
+            self.assertEqual((v['cfg'], v['negativ']), (None, ''))  # Video führt ohne CFG
+
+    def test_zeitschaetzung_und_gruppe(self):
+        neu = {'art': 'bild', 'breite': 1328, 'hoehe': 1328, 'schritte': 20}
+        genau = dict(neu, cfg=2.5)
+        self.assertEqual(self.s._erwartet_roh(genau), 2 * self.s._erwartet_roh(neu))
+        self.assertEqual(studio.zeit_gruppe(neu), 'bild|format|0|normal|-|-')
+        self.assertEqual(studio.zeit_gruppe(genau), 'bild|format|0|normal|-|cfg')
+        self.assertEqual(studio.zeit_gruppe(dict(genau, turbo=True)), 'bild|format|0|turbo|-|-')
+
+
 class Freistellen(unittest.TestCase):
     def test_prompt(self):
         self.assertEqual(studio.freistellen_prompt(S, ''), 'Isolate the main subject: keep only the main subject. Transparent background.')
@@ -584,7 +636,7 @@ class Turbo(unittest.TestCase):
                                          turbo_modell=True), S, 'x', 'o.png [output]', 'm.png')
         self.assertEqual((v['1']['inputs']['unet_name'], '24' in v, v['44']['inputs']['denoise']),
                          ('qwen_image_turbo.safetensors', False, 0.8))
-        self.assertEqual(studio.zeit_gruppe(dict(art='bild', turbo=True, turbo_modell=True)), 'bild|format|0|turbom|-')
+        self.assertEqual(studio.zeit_gruppe(dict(art='bild', turbo=True, turbo_modell=True)), 'bild|format|0|turbom|-|-')
 
 
 class VideoAblauf(unittest.TestCase):
@@ -2070,15 +2122,15 @@ class WeiterDienst(unittest.TestCase):
         neu = {'art': 'bild', 'breite': 1328, 'hoehe': 1328, 'schritte': 6, 'turbo': True, 'int8': True}
         roh = self.s._erwartet_roh(neu)
         self.assertEqual(self.s._erwartet(neu), round(roh))  # ohne eigene Läufe unverändert
-        self.assertEqual(studio.zeit_gruppe(neu), 'bild|format|0|turbo|-')
+        self.assertEqual(studio.zeit_gruppe(neu), 'bild|format|0|turbo|-|-')
         self.s.auftraege = [dict(neu, zustand='fertig', rechenzeit_s=roh * f) for f in (1.2, 1.4, 1.6)]
         self.s.auftraege.append(dict(neu, zustand='fertig', rechenzeit_s=1.0, zwischenspeicher=True))  # zählt nicht
-        self.assertEqual(self.s._zeit_korrekturen(), {'standard': 1.4, 'bild|format|0|turbo|-': 1.4})
+        self.assertEqual(self.s._zeit_korrekturen(), {'standard': 1.4, 'bild|format|0|turbo|-|-': 1.4})
         self.assertEqual(self.s._erwartet(neu), round(roh * 1.4))
         # Gruppe ohne eigene Läufe: Median aller
         vorlage = {'art': 'bearbeiten', 'groesse_von': 'vorlage', 'aufloesung': 1440, 'schritte': 6, 'turbo': True,
                    'int8': True, 'vorlagen': [{'art': 'bibliothek', 'pfad': 'a.png', 'rolle': 'vorlage'}]}
-        self.assertEqual(studio.zeit_gruppe(vorlage), 'bearbeiten|vorlage|1|turbo|-')
+        self.assertEqual(studio.zeit_gruppe(vorlage), 'bearbeiten|vorlage|1|turbo|-|-')
         self.assertEqual(self.s._erwartet(vorlage), round(self.s._erwartet_roh(vorlage) * 1.4))
         self.assertEqual(self.s.einstellungen()['zeit_korrektur']['standard'], 1.4)
         # Ausreißer werden begrenzt

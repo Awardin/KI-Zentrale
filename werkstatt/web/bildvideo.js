@@ -11,19 +11,18 @@ function bvZeichnen() {
   if (!s) { zustand.textContent = 'Der Dienst der Werkstatt antwortet nicht.'; return; }
   // Seit Stufe 8 mehrere ComfyUI-Prozesse: je einer rechnet einen Auftrag, gleichzeitig.
   const weitere = s.weitere || [];
-  const laufend = (s.laufend || 0) + weitere.reduce((n, w) => n + (w.laufend || 0), 0);
+  const laufend = (s.comfy ? s.laufend || 0 : 0) + weitere.filter(w => w.an).reduce((n, w) => n + (w.laufend || 0), 0);
   const an = (s.comfy ? 1 : 0) + weitere.filter(w => w.an).length;
-  const alle = 1 + weitere.length;
+  // Nur erreichbare Prozesse zählen. Ein konfigurierter Eintrag kann zu einer ausgebauten Karte gehören.
   const zahlwort = (n) => ({ 1: 'ein', 2: 'zwei', 3: 'drei' }[n] || String(n));
   const Zahlwort = (n) => ({ 1: 'Ein', 2: 'Zwei', 3: 'Drei' }[n] || String(n));
   let text = 'Bild & Video ist aus.';
-  if (s.comfy && laufend >= 2) text = `${Zahlwort(laufend)} Aufträge rechnen gleichzeitig.`;
-  else if (s.comfy && laufend === 1) text = an > 1 ? 'Ein Auftrag rechnet, weitere können daneben starten.' : 'ComfyUI rechnet gerade.';
-  else if (laufend === 0 && an === alle && alle > 1) text = `Bereit: ${zahlwort(alle)} Aufträge können gleichzeitig rechnen.`;
-  else if (s.comfy && an < alle) text = `Bereit, aber nur ${zahlwort(an)} von ${zahlwort(alle)} ComfyUI-Prozessen laufen: Bild & Video in der Modellzentrale starten, dann rechnen ${zahlwort(alle)} Aufträge gleichzeitig.`;
-  else if (s.comfy) text = 'ComfyUI bereit.';
+  if (laufend >= 2) text = `${Zahlwort(laufend)} Aufträge rechnen gleichzeitig.`;
+  else if (laufend === 1) text = an > 1 ? 'Ein Auftrag rechnet; bei genügend freiem Grafikspeicher können weitere daneben starten.' : 'Ein Auftrag rechnet.';
+  else if (an > 1) text = `Bereit: Bis zu ${zahlwort(an)} Aufträge können bei genügend freiem Grafikspeicher gleichzeitig rechnen.`;
+  else if (an === 1) text = 'Bereit: Ein Auftrag kann rechnen.';
   zustand.textContent = text;
-  zustand.dataset.an = s.comfy ? '1' : '0';
+  zustand.dataset.an = an > 0 ? '1' : '0';
   $('#bv-comfy').hidden = !s.comfy;
   $('#bv-comfy').href = s.comfy_url;
 }

@@ -280,13 +280,15 @@ class Werkstatt:
         if was == 'verschieben':
             return s.verschieben(pfade, d.get('projekt'))
         if was == 'papierkorb':
-            return s.papierkorb(pfade)
+            return s.papierkorb(pfade, d.get('grund'))
         if was == 'zeigen':
             return s.zeigen(d.get('pfad'), d.get('projekt'))
         if was == 'vorlagen_waehlen':
             return s.vorlagen_waehlen(clips=d.get('clips') is True)
         if was == 'maske':
             return s.maske_lesen(d.get('pfad'))
+        if was == 'gesicht_pruefen':
+            return s.gesicht_pruefstand(d.get('pfad'))
         if was == 'folge_neu':
             return s.folge_neu(d)
         if was == 'folge':

@@ -963,6 +963,15 @@ a.knopf { text-decoration: none; }
 
 .st-feld .st-zeile { flex-wrap: nowrap; }
 
+#st-sprech-sprache, .st-szene .st-zeile select { width: auto; }
+
+.st-looks { padding: 8px 10px; border: 1px solid var(--linie); border-radius: 8px; font-size: 13px; }
+.st-looks summary { cursor: pointer; }
+.st-looks-gruppen { display: grid; gap: 6px; margin-top: 8px; }
+.st-looks-gruppen .leise { min-width: 46px; }
+.st-look-chip.aktiv { border-color: var(--linie-aktiv); background: var(--akzent-hauch); color: var(--akzent); }
+.st-looks-hinweis, .st-ausschuss-zeile { margin-top: 8px; }
+
 .st-zwei { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 
 .st-art { display: grid; gap: 6px; }
@@ -1058,8 +1067,7 @@ img.durchsichtig { background: repeating-conic-gradient(#d5dae0 0 25%, #f3f5f7 0
 /* Szenenfolge (Stufe 3p) */
 .st-szenen-liste { list-style: none; margin: 4px 0 6px; padding: 0; display: grid; gap: 8px; }
 .st-szene { border: 1px solid var(--linie); border-radius: 8px; padding: 8px; display: grid; gap: 6px; background: var(--flaeche); }
-.st-szene .st-zeile { flex-wrap: nowrap; }
-.st-szene .st-zeile b { flex: 1; font-weight: 600; font-size: 14px; }
+.st-szene .st-zeile b { flex: 1 0 auto; font-weight: 600; font-size: 14px; }
 .st-szene textarea { width: 100%; min-height: 66px; resize: vertical; font: inherit; box-sizing: border-box; }
 .st-folgen { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
 .st-folge { border: 1px solid var(--linie); border-left: 4px solid var(--leise); border-radius: 8px; padding: 10px 12px;

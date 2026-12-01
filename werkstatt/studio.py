@@ -21,6 +21,7 @@ import random
 import re
 import secrets
 import shutil
+import stat
 import struct
 import subprocess
 import threading
@@ -47,7 +48,8 @@ OFFEN = ('wartet', 'laeuft')
 BILD_ARTEN = ('bild', 'bearbeiten', 'verbessern', 'freistellen', 'pose')
 HILFS_ARTEN = ('pose',)  # rechnen ohne Qwen (Stufe 3l): kein Prompt, keine Qualitätsstufe
 # Zeitlupe und Video freistellen (seit 09.10.2026): bearbeiten ein vorhandenes Video ohne MiniMax, ohne Prompt und Stufe.
-VIDEO_HILFS_ARTEN = ('video_zeitlupe', 'video_freistellen', 'video_hochrechnen')
+VIDEO_HILFS_ARTEN = ('video_zeitlupe', 'video_freistellen', 'video_hochrechnen', 'video_gesicht')
+VIDEO_GETEILT = ('video_hochrechnen', 'video_gesicht')
 VIDEO_ARTEN = ('video_text', 'video_bild', 'video_referenz', 'video_weiter') + VIDEO_HILFS_ARTEN
 # 3D-Modell (Stufe 3t, seit 11.10.2026): Pixal3D aus einem Drehblatt (vier Ansichten nebeneinander), einem Bild oder
 # Einzelansichten – ohne Qwen und MiniMax. Ergebnis: GLB plus Vorschau-Video (Drehteller) mit gleichem Stamm.
@@ -58,6 +60,13 @@ _WINDOWS_NAMEN = {'CON', 'PRN', 'AUX', 'NUL', *(f'COM{i}' for i in range(1, 10))
 AUSGABE_FALSCH = ('ComfyUI speichert noch in seinen alten Ausgabeordner. Bitte Bild & Video in der Modellzentrale '
                   'einmal beenden und neu starten; danach landen die Bilder direkt im Studio.')
 COMFY_AUS = 'Bild & Video ist aus. Bitte in der Modellzentrale starten.'
+GESICHT_ORDNER = '_gesicht'
+GESICHT_FORMAT = 'Bisher nur für 5-s-Videos in den Studio-Formaten.'
+GESICHT_QUELLE = 'Nur für Videos aus einem Bild oder mit Bild-Referenz – das Gesicht braucht ein Porträt.'
+GESICHT_REFERENZ = 'Bisher nur für Videos mit genau einem Referenzbild und ohne Referenzclip.'
+GESICHT_PORTRAET = 'Das Porträt wurde seit dem Video verändert.'
+GESICHT_SPUR = 'Die Gesichtssuche fand diesmal eine etwas andere Spur; das Ergebnis kann vom ersten abweichen.'
+AUSSCHUSS_GRUENDE = {'haende', 'gesicht', 'schrift', 'aufbau', 'sonstiges'}
 
 
 class Fehler(Exception):
@@ -1004,6 +1013,94 @@ def video_freistellen_graph(e, v, praefix, clip):
     return g
 
 
+def gesicht_finden_graph(g, clip, portraet, praefix):
+    """Jedes SAM-Objekt einzeln speichern. Beim Porträt reichen die Rahmen und die Bildgröße."""
+    sam = g['sam']
+    v = {'fps': 24, 'freistellen': {'sam3': sam['modell'], 'schwelle': sam['schwelle'],
+                                    'max_objekte': sam['max_objekte']}}
+    graph = video_freistellen_graph({'verfahren': 'sam3', 'motiv': 'face'}, v, praefix, clip)
+    for k in ('6', '20', '21', '22'):
+        del graph[k]
+    for objekt in range(sam['max_objekte']):
+        maske, bild, speichern = (str(100 + 3 * objekt + i) for i in range(3))
+        graph[maske] = {'class_type': 'SAM3_TrackToMask', 'inputs': {'track_data': ['5', 0],
+                                                                   'object_indices': str(objekt)}}
+        graph[bild] = {'class_type': 'MaskToImage', 'inputs': {'mask': [maske, 0]}}
+        graph[speichern] = {'class_type': 'SaveImage', 'inputs': {'images': [bild, 0],
+                                                                 'filename_prefix': f'{praefix}/objekt-{objekt}'}}
+    graph.update({
+        '200': {'class_type': 'LoadImage', 'inputs': {'image': portraet}},
+        '201': {'class_type': 'SAM3_Detect', 'inputs': {'model': ['3', 0], 'image': ['200', 0],
+                                                       'conditioning': ['4', 0], 'threshold': sam['schwelle']}},
+        '202': {'class_type': 'GetImageSize', 'inputs': {'image': ['200', 0]}},
+        '203': {'class_type': 'PreviewAny', 'inputs': {'source': ['201', 1]}},
+        '204': {'class_type': 'PreviewAny', 'inputs': {'source': ['202', 0]}},
+        '205': {'class_type': 'PreviewAny', 'inputs': {'source': ['202', 1]}},
+    })
+    return graph
+
+
+def gesicht_rechnen_graph(a, v, praefix, clip, ton, portraet):
+    """L2 der Probe: Video-Latent aus dem Ausschnitt, Führungston aus der vorbereiteten WAV."""
+    g = a['gesicht']
+    h = dict(g, ziel_breite=g['ausschnitt'], ziel_hoehe=g['ausschnitt'], fps=24)
+    graph = hochrechnen_graph(dict(hochrechnen=h, bilder=g['bilder'], prompt='', variation=a['variation'],
+                                   tondauer=g['bilder'] / 24, tonrate=32000), v, praefix, clip)
+    for k in ('16', '17', '42', '70'):
+        del graph[k]
+    graph['43']['inputs']['pixels'] = ['41', 0]
+    graph['51'] = {'class_type': 'LoadAudio', 'inputs': {'audio': ton}}
+    graph['50']['inputs']['audio'] = ['51', 0]
+    graph['400'] = {'class_type': 'LoadImage', 'inputs': {'image': portraet}}
+    graph['5']['class_type'] = 'MiniMaxH3ReferenceToVideo'
+    graph['5']['inputs'].update(audio_vae=['23', 0], ref_image_size='match',
+                                **{'ref_images.ref_image_0': ['400', 0]})
+    graph['61'] = {'class_type': 'SaveImage', 'inputs': {'images': ['14', 0], 'filename_prefix': f'{praefix}/h3'}}
+    return graph
+
+
+def gesicht_portraet_rahmen(aus):
+    """SAM3_Detect liefert pro Bild eine Liste mit x/y/Breite/Höhe in Originalpixeln."""
+    def vorschau(k):
+        text = aus[k]['text']
+        if not isinstance(text, list) or len(text) != 1 or not isinstance(text[0], str):
+            raise ValueError('Vorschau fehlt')
+        return text[0]
+
+    try:
+        breite, hoehe = (int(vorschau(k)) for k in ('204', '205'))
+        reihen = json.loads(vorschau('203'))
+        if min(breite, hoehe) < 1 or not isinstance(reihen, list) or len(reihen) != 1:
+            raise ValueError('Ungültige Bildgröße oder Rahmenliste')
+        rahmen = []
+        if not isinstance(reihen[0], list):
+            raise ValueError('Ungültige Rahmenliste')
+        for r in reihen[0]:
+            x, y, b, h = (r[k] for k in ('x', 'y', 'width', 'height'))
+            if not all(type(n) in (int, float) and math.isfinite(n) for n in (x, y, b, h)) or min(b, h) <= 0:
+                raise ValueError('Ungültiger Rahmen')
+            # Der Detektor kann bei Randgesichtern über den sichtbaren Bildrand hinaus vorhersagen.
+            x0, y0 = max(0, x), max(0, y)
+            x1, y1 = min(breite, x + b), min(hoehe, y + h)
+            if x1 > x0 and y1 > y0:
+                rahmen.append([x0, y0, x1 - x0, y1 - y0])
+        return {'masse': [breite, hoehe], 'rahmen': rahmen}
+    except (KeyError, TypeError, ValueError, IndexError, OverflowError) as ex:
+        raise Fehler('Die Porträtrahmen von ComfyUI ließen sich nicht lesen.') from ex
+
+
+def gesicht_portraet_vorlage(art, vorlagen):
+    """Gemeinsame Rollenregel für Videoerzeugung und nachträgliche Aufträge."""
+    vorlagen = [v for v in vorlagen if isinstance(v, dict)]
+    rolle = {'video_bild': 'start', 'video_referenz': 'bild'}.get(art)
+    bilder = [v for v in vorlagen if v.get('rolle') == rolle] if rolle else []
+    if art == 'video_referenz' and (len(bilder) > 1 or any(v.get('rolle') == 'clip' for v in vorlagen)):
+        raise ValueError(GESICHT_REFERENZ)
+    if len(bilder) != 1:
+        raise ValueError(GESICHT_QUELLE)
+    return bilder[0]
+
+
 def modell3d_graph(e, m, praefix, namen):
     """3D-Modell mit Pixal3D (Kernknoten, Stufe 3t) nach den Comfy-Org-Vorlagen „Pixal3D: Multi Views to 3D“ und
     „Pixal3D & TRELLIS.2: Image to Model“: Ansichten freistellen (BiRefNet) und mittig auf 1024² setzen, Struktur →
@@ -1158,14 +1255,21 @@ def szenen_prompt(sz, gemeinsam, text):
     return '\n\n'.join(t for t in teile if t)
 
 
+def cfg_wirkt(a):
+    """CFG über 1 führt das Modell stärker am Text (und lässt den Negativtext wirken). Mit Turbo führt BasicGuider
+    nur mit dem positiven Text, dort bleibt CFG 1."""
+    return not a.get('turbo') and float(a.get('cfg') or 1) > 1
+
+
 def zeit_gruppe(a):
     """Gruppe eines Bildauftrags für das Nachlernen der Zeitschätzung (gleicher Schlüssel in studio.js, zeitGruppe):
-    Art, wie Vorlage 1 oder Format, Anzahl Vorlagen bzw. Vorbilder (bis 2), Turbo, Ausformulieren."""
+    Art, wie Vorlage 1 oder Format, Anzahl Vorlagen bzw. Vorbilder (bis 2), Turbo, Ausformulieren, CFG über 1."""
     n = sum(1 for v in a.get('vorlagen') or [] if isinstance(v, dict) and v.get('rolle') in ('vorlage', 'vorbild'))
     wie_vorlage = a['art'] == 'freistellen' or (a['art'] == 'bearbeiten' and a.get('groesse_von') != 'format')
     return '|'.join((a['art'], 'vorlage' if wie_vorlage else 'format', str(min(n, 2)),
                      ('turbom' if a.get('turbo_modell') else 'turbo') if a.get('turbo') else 'normal',
-                     'ausf' if a.get('ausformulieren') else '-'))
+                     'ausf' if a.get('ausformulieren') else '-',
+                     'cfg' if cfg_wirkt(a) else '-'))
 
 
 def realismus_prompt(r, prompt):
@@ -2195,6 +2299,7 @@ class Studio:
         self._stand_zentrale = (0, None)  # (Zeit, letzter Stand der Zentrale) für `_wer_zuerst`
         self._hochladen_lock = threading.Lock()  # ein gemeinsamer Eingangsordner für alle Prozesse
         self.speicher = os.path.join(daten_ordner, 'studio.json')
+        self.ausschuss_datei = os.path.join(daten_ordner, 'studio_ausschuss.jsonl')
         self._lock = threading.RLock()
         self._bib_lock = threading.Lock()
         self._wecker = threading.Event()
@@ -2207,6 +2312,8 @@ class Studio:
         self.auftraege = d.get('auftraege', [])
         self.folgen = d.get('folgen', [])  # Szenenfolgen (Stufe 3p); ihr Zustand folgt aus ihren Aufträgen
         for a in self.auftraege:
+            if a['art'] == 'video_gesicht' and a.get('veroeffentlichen') and a['zustand'] != 'fertig':
+                self._gesicht_veroeffentlichung_abgleichen(a)
             if a['zustand'] == 'laeuft':
                 a.update(zustand='abgebrochen', schritt=None,
                          meldung='Der Dienst wurde währenddessen neu gestartet. Hat ComfyUI fertig gerechnet, '
@@ -2414,6 +2521,20 @@ class Studio:
             ('text_encoders', m.get('clip')), ('vae', m.get('vae_video')), ('vae', m.get('vae_audio')),
             ('vae', (v.get('dekoder', {}).get('int8_v1') or {}).get('datei'))))
 
+    def _gesicht_python(self):
+        return os.path.join(self.comfy_ordner, '.venv', 'Scripts', 'python.exe')
+
+    def gesicht_verfuegbar(self):
+        v = self.s['video']
+        g = v.get('gesicht') or {}
+        m = v.get('modelle') or {}
+        return bool(g.get('aktiv') and os.path.isfile(self._gesicht_python())) and all(
+            self._modell_da(ordner, datei) for ordner, datei in (
+                ('checkpoints', (g.get('sam') or {}).get('modell')), ('loras', (v.get('acc8') or {}).get('lora')),
+                ('diffusion_models', m.get('ref2va')), ('text_encoders', m.get('clip')),
+                ('vae', m.get('vae_video')), ('vae', m.get('vae_audio')),
+                ('vae', ((v.get('dekoder') or {}).get('int8_v1') or {}).get('datei'))))
+
     def zeitlupe_verfuegbar(self):
         """Liegt das Zwischenbild-Modell (RIFE) in ComfyUI? (seit 09.10.2026)"""
         return self._modell_da('frame_interpolation', (self.s['video'].get('zeitlupe') or {}).get('modell'))
@@ -2496,6 +2617,7 @@ class Studio:
                 # Stufe 3q: Person tauschen bei „Video mit Referenz“ (Prompt-Vorlage mit {wer} für den Vorschlag)
                 'tauschen_verfuegbar': self.tauschen_verfuegbar(),
                 'hochrechnen_verfuegbar': self.hochrechnen_verfuegbar(),
+                'gesicht_verfuegbar': self.gesicht_verfuegbar(),
                 'zeitlupe_verfuegbar': self.zeitlupe_verfuegbar(),
                 'acc8_verfuegbar': self.acc8_verfuegbar(),
                 'dmad_verfuegbar': self.dmad_verfuegbar(),
@@ -2563,9 +2685,13 @@ class Studio:
         """Geplanter Grafikspeicher (MiB) für einen Auftrag, je Rolle (siehe `verteilungen`)."""
         if a['art'] in MODELL_ARTEN:
             return bedarf_lesen((self.s.get('modell3d') or {}).get('bedarf_mib')) or self.bedarf_hilfe
-        if a['art'] == 'video_hochrechnen':
-            h = self.s['video']['hochrechnen']['bedarf_mib']
-            return {r: int(h[r]) for r in ('haupt', 'neben')}
+        if a['art'] in VIDEO_GETEILT:
+            v = self.s['video']
+            h = v['hochrechnen' if a['art'] == 'video_hochrechnen' else 'gesicht']['bedarf_mib']
+            bedarf = {r: int(h[r]) for r in ('haupt', 'neben')}
+            if a['art'] == 'video_gesicht':
+                bedarf['standard_zusatz'] = int(v['freistellen']['bedarf_mib']['fest'])
+            return bedarf
         if a['art'] in VIDEO_HILFS_ARTEN:
             h = (self.s['video'].get('freistellen' if a['art'] == 'video_freistellen' else 'zeitlupe') or {}).get('bedarf_mib')
             return bedarf_lesen(h) or self.bedarf_hilfe
@@ -2643,7 +2769,7 @@ class Studio:
         if a['art'] in MODELL_ARTEN:
             return self._modell3d_erwartet(a.get('stufe'))
         if a['art'] in VIDEO_HILFS_ARTEN:
-            z = (self.s['video'].get({'video_freistellen': 'freistellen', 'video_hochrechnen': 'hochrechnen'}.get(a['art'], 'zeitlupe')) or {}).get('zeit') or {}
+            z = (self.s['video'].get(a['art'].removeprefix('video_')) or {}).get('zeit') or {}
             return round(float(z.get('grund_s', 5)) + float(z.get('je_bild_s', 0.1)) * int(a.get('bilder') or 0))
         if a['art'] in VIDEO_ARTEN:
             return video_zeit(a, self.s['video']['zeit'], self._video_je_schritt(bool(a.get('schnell'))))
@@ -2690,6 +2816,8 @@ class Studio:
         # Turbo: wenige Schritte, aber je Schritt etwas teurer (LoRA, fester Zeitplan); gemessen etwa Faktor 1,4.
         faktor = float((self.s.get('turbo') or {}).get('zeitfaktor', 1.0)) if a.get('turbo') and not a.get('turbo_modell') \
             else 1.0
+        if cfg_wirkt(a):
+            faktor *= 2.0  # Text und Negativtext rechnen je Schritt in einem Stapel
         flaeche = pixel / 1328 ** 2
         if a['art'] == 'freistellen' or (a['art'] == 'bearbeiten' and a.get('groesse_von') != 'format'):
             # Die Vorlage wird in derselben Größe mitgerechnet; das kostet mit der Fläche mehr als linear.
@@ -2715,7 +2843,7 @@ class Studio:
         out = [(self.wurzel, '')]
         try:
             for e in sorted(os.scandir(self.wurzel), key=lambda e: e.name.lower()):
-                if e.is_dir() and not e.name.startswith(('.', '_')):
+                if e.is_dir() and not e.name.startswith(('.', '_')) and not self._gesicht_intern(e.path):
                     out.append((e.path, e.name))
         except OSError:
             pass
@@ -2825,8 +2953,8 @@ class Studio:
         info.update(format=FORMAT, datei=name, anbieter='lokal', kosten_usd=None)
         return info
 
-    def _info(self, pfad, stat, jobs):
-        """Begleitdaten aus `<datei>.json`; fehlen sie, werden sie einmal angelegt (außer bei ganz frischen Dateien)."""
+    def _info(self, pfad, stat, jobs, *, nur_lesen=False):
+        """Begleitdaten lesen oder erschließen, auf Wunsch ohne Begleitdatei zu schreiben."""
         begleit = pfad + '.json'
         try:
             bst = os.stat(begleit)
@@ -2843,6 +2971,8 @@ class Studio:
             if time.time() - stat.st_mtime < 10:
                 return None  # ComfyUI schreibt vielleicht noch
             info = self._info_bilden(pfad, jobs)
+            if nur_lesen:
+                return info
             try:
                 if bst:
                     self._schreiben(begleit, info)  # alte Video-Begleitdatei (vor Stufe 3b) gezielt neu erschließen
@@ -2896,7 +3026,13 @@ class Studio:
         """Absoluter Pfad einer Mediendatei der Bibliothek (für die Anzeige) oder einer 3D-Datei daneben, sonst None."""
         pfad = absolut(rel, self.wurzel)
         name = os.path.basename(pfad) if pfad else ''
-        return pfad if pfad and (ist_medium(name) or ist_3d(name)) and os.path.isfile(pfad) else None
+        return pfad if pfad and (ist_medium(name) or ist_3d(name)) and os.path.isfile(pfad) \
+            and not self._gesicht_intern(pfad) else None
+
+    def _gesicht_intern(self, pfad):
+        basis = os.path.join(self.wurzel, GESICHT_ORDNER)
+        return (quellen.liegt_in(os.path.abspath(pfad), os.path.abspath(basis)) or
+                quellen.liegt_in(os.path.realpath(pfad), os.path.realpath(basis)))
 
     @staticmethod
     def _begleiter(pfad):
@@ -2915,6 +3051,8 @@ class Studio:
         """
         p = os.path.normpath(str(pfad or ''))
         if not os.path.isabs(p) or not p.lower().endswith(BILD_ENDUNGEN) or not os.path.isfile(p):
+            return None
+        if self._gesicht_intern(p):
             return None
         gleich = lambda x: isinstance(x, str) and os.path.normcase(os.path.normpath(x)) == os.path.normcase(p)  # noqa: E731
         if os.path.normcase(p) in self._gewaehlt:
@@ -2947,7 +3085,8 @@ class Studio:
         pfad = str(v.get('pfad') or '')
         if v.get('art') == 'bibliothek' and self.datei(pfad) and pfad.lower().endswith(endungen):
             return {'art': 'bibliothek', 'pfad': pfad, 'rolle': v.get('rolle') or 'vorlage'}
-        if v.get('art') == 'datei' and os.path.isfile(pfad) and pfad.lower().endswith(endungen):
+        if (v.get('art') == 'datei' and os.path.isfile(pfad) and pfad.lower().endswith(endungen)
+                and not self._gesicht_intern(pfad)):
             return {'art': 'datei', 'pfad': os.path.normpath(pfad), 'rolle': v.get('rolle') or 'vorlage'}
         raise ValueError('Eine Vorlage gibt es nicht (mehr) oder sie hat die falsche Art (Bild bzw. Clip).')
 
@@ -3002,6 +3141,8 @@ class Studio:
         art = d.get('art')
         if art not in BILD_ARTEN + VIDEO_ARTEN + MODELL_ARTEN:
             raise ValueError('Unbekannte Art.')
+        if d.get('gesicht') is True and art not in ('video_bild', 'video_referenz'):
+            raise ValueError(GESICHT_QUELLE)
         if art in MODELL_ARTEN:
             return self._modell3d_pruefen(d)
         if art == 'video_weiter':
@@ -3112,6 +3253,12 @@ class Studio:
             felder.update(bilder=bilder, turbo=schritte <= int(s['video']['turbo_bis_schritte']))
             felder.update(self._realismus(d))
             felder.update(self._vae_dekoder(d))
+            if d.get('gesicht') is True:
+                gesicht_portraet_vorlage(art, vorlagen)
+                self._gesicht_format(breite, hoehe, bilder)
+                if not self.gesicht_verfuegbar():
+                    raise ValueError('„Gesicht verbessern“ ist derzeit nicht eingerichtet.')
+                felder.update(gesicht=True, gesicht_folge='offen')
             # DMAD nur für neue Videos aus Text bzw. Bild mit genau dmad.schritte Schritten (Feld dmad), wie INT8 bei Bildern.
             if art in ('video_text', 'video_bild') and d.get('dmad') is True and self.dmad_verfuegbar() \
                     and schritte == int((s['video'].get('dmad') or {}).get('schritte', 4)):
@@ -3308,6 +3455,8 @@ class Studio:
         """Zeitlupe bzw. Video freistellen (seit 09.10.2026) prüfen -> Auftragsfelder: ein Video (MP4) als „original“,
         ohne Prompt, Qualitätsstufe und Variationsnummer (gleiche Eingabe, gleiches Ergebnis)."""
         art = d['art']
+        if art == 'video_gesicht':
+            return self._gesicht_pruefen(d)
         if art == 'video_zeitlupe' and not self.zeitlupe_verfuegbar():
             raise ValueError('„Zeitlupe“ ist nicht eingerichtet: Das Zwischenbild-Modell (RIFE) fehlt in ComfyUI.')
         if art == 'video_freistellen' and not self.video_freistellen_verfuegbar():
@@ -3347,6 +3496,165 @@ class Studio:
             felder.update(motiv=motiv, bilder=m['bilder'],
                           verfahren=(self.s['video'].get('freistellen') or {}).get('verfahren', 'kombi'))
         return felder
+
+    def _gesicht_format(self, breite, hoehe, bilder):
+        v = self.s['video']
+        if bilder != 124 or (breite, hoehe) not in {(f['breite'], f['hoehe']) for f in v['formate']}:
+            raise ValueError(GESICHT_FORMAT)
+
+    def _gesicht_quelle(self, rel, eltern_hash=None):
+        quelle = self.datei(rel)
+        if not quelle or not quelle.lower().endswith('.mp4'):
+            raise ValueError('Bitte ein MP4 aus der Studio-Bibliothek wählen.')
+        wurzel = os.path.realpath(self.wurzel)
+        echt = os.path.realpath(quelle)
+        if not quellen.liegt_in(echt, wurzel) or any(
+                teil.startswith(('_', '.')) for p in (relativ(quelle, self.wurzel), relativ(echt, wurzel))
+                for teil in p.split('/')):
+            raise ValueError('Bitte ein MP4 aus der Studio-Bibliothek wählen.')
+        info = self._lesen(quelle + '.json')
+        if not isinstance(info, dict):
+            raise ValueError(GESICHT_QUELLE)
+        bild = gesicht_portraet_vorlage(info.get('art'), info.get('vorlagen') or [])
+        pfad = bild.get('pfad')
+        extern = isinstance(pfad, str) and os.path.isabs(pfad)
+        vorlage = {'art': 'datei' if extern else 'bibliothek', 'pfad': pfad, 'rolle': 'portraet'}
+        try:
+            vorlage = self._vorlage(vorlage, BILD_ENDUNGEN)
+        except ValueError as ex:
+            raise ValueError('Das Porträt des Videos gibt es nicht (mehr).') from ex
+        portraet = vorlage['pfad'] if extern else self.datei(vorlage['pfad'])
+        try:
+            m = mp4_info(quelle, 24)
+        except (ValueError, struct.error) as ex:
+            raise ValueError('Nur Videos mit Ton aus dem Studio.' if 'keine Tonspur' in str(ex)
+                             else GESICHT_FORMAT) from ex
+        if m['fps'] != 24:
+            raise ValueError(GESICHT_FORMAT)
+        self._gesicht_format(m['breite'], m['hoehe'], m['bilder'])
+        portraet_hash = datei_pruefsumme(portraet)
+        for erwartet in (info.get('gesicht_portraet_sha256'), eltern_hash):
+            if erwartet is not None and erwartet != portraet_hash:
+                raise ValueError(GESICHT_PORTRAET)
+        return quelle, info, m, vorlage, portraet_hash
+
+    def gesicht_pruefstand(self, rel):
+        try:
+            if not self.gesicht_verfuegbar():
+                raise ValueError('„Gesicht verbessern“ ist derzeit nicht eingerichtet.')
+            self._gesicht_quelle(rel)
+        except ValueError as ex:
+            return 200, {'moeglich': False, 'grund': str(ex)}
+        except OSError:
+            return 200, {'moeglich': False, 'grund': 'Das Video oder sein Porträt lässt sich nicht lesen.'}
+        return 200, {'moeglich': True}
+
+    def _gesicht_modellpfad(self, ordner, datei):
+        basis = os.path.join(self.comfy_ordner, 'models', ordner)
+        pfad = absolut(datei, basis)
+        if (not pfad or not quellen.liegt_in(os.path.realpath(pfad), os.path.realpath(basis))
+                or not self._modell_da(ordner, datei)):
+            raise ValueError(f'Die gespeicherte Modelldatei fehlt oder ist ungültig: {datei}')
+        return pfad
+
+    def _gesicht_objekt(self, g, phase='alle'):
+        """Rezept aus dem Auftrag prüfen. Die heutige Konfiguration liefert dabei keine Ersatzwerte."""
+        dateien = {'modell': 'diffusion_models', 'clip': 'text_encoders',
+                   'vae_kodieren': 'vae', 'vae_audio': 'vae', 'lora': 'loras'}
+        felder = set(dateien) | {'rezept', 'sigmas', 'ausschnitt', 'faktor', 'glaettung', 'gewicht_je_1080',
+                                 'min_bilder_gesicht', 'portraet_min_px', 'bilder', 'sam', 'vae_dekoder',
+                                 'lora_sha256', 'aufmerksamkeit', 'fuehrung'}
+        ungueltig = 'Die gespeicherten Einstellungen für „Gesicht verbessern“ sind unvollständig oder ungültig.'
+        if not isinstance(g, dict) or set(g) != felder or g['rezept'] != 'gesicht_v1':
+            raise ValueError(ungueltig)
+        for k in set(dateien) | {'sigmas', 'aufmerksamkeit'}:
+            if not isinstance(g[k], str) or not g[k].strip():
+                raise ValueError(ungueltig)
+        if (g['bilder'] != 124 or type(g['bilder']) is not int or g['ausschnitt'] != 768
+                or type(g['ausschnitt']) is not int or g['fuehrung'] not in ('ton', 'stille')
+                or not all(type(g[k]) is int and g[k] > 0 for k in ('min_bilder_gesicht', 'portraet_min_px'))
+                or g['min_bilder_gesicht'] > g['bilder']
+                or type(g['faktor']) not in (int, float) or not 1 <= g['faktor'] <= 10):
+            raise ValueError(ungueltig)
+        gl, w, sam, dek = (g[k] for k in ('glaettung', 'gewicht_je_1080', 'sam', 'vae_dekoder'))
+        if (not isinstance(gl, dict) or set(gl) != {'mitte', 'hoehe', 'rahmen', 'farbe'}
+                or not all(type(n) is int and 1 <= n < g['bilder'] and n % 2 for n in gl.values())
+                or not isinstance(w, list) or len(w) != 2 or not all(type(n) in (int, float) for n in w)
+                or not 0 < w[0] < w[1] <= 1080
+                or not isinstance(sam, dict) or set(sam) != {'modell', 'modell_sha256', 'schwelle', 'max_objekte'}
+                or type(sam['max_objekte']) is not int or sam['max_objekte'] != 4
+                or type(sam['schwelle']) not in (int, float) or not 0 <= sam['schwelle'] <= 1
+                or not isinstance(dek, dict) or set(dek) != {'datei', 'sha256'}):
+            raise ValueError(ungueltig)
+        try:
+            sigmas = [float(x) for x in g['sigmas'].split(',')]
+        except ValueError as ex:
+            raise ValueError(ungueltig) from ex
+        if len(sigmas) != 9 or sigmas[0] > 1 or sigmas[-1] != 0 or not all(
+                a > b for a, b in zip(sigmas, sigmas[1:])):
+            raise ValueError(ungueltig)
+        hashes = (sam['modell_sha256'], g['lora_sha256'], dek['sha256'])
+        if not all(isinstance(h, str) and re.fullmatch('[0-9a-f]{64}', h) for h in hashes):
+            raise ValueError(ungueltig)
+        modelle = [('checkpoints', sam['modell'], hashes[0])]
+        if phase != 'suche':
+            modelle += [(ordner, g[k], hashes[1] if k == 'lora' else None) for k, ordner in dateien.items()]
+            modelle.append(('vae', dek['datei'], hashes[2]))
+        for ordner, datei, sha in modelle:
+            pfad = self._gesicht_modellpfad(ordner, datei)
+            if sha and modell_pruefsumme(pfad) != sha:
+                raise ValueError(f'Die Modelldatei wurde verändert (Prüfsumme stimmt nicht): {datei}')
+        return json.loads(json.dumps(g))
+
+    def _gesicht_rezept(self, info):
+        v = self.s['video']
+        cfg, m, dek = v['gesicht'], v['modelle'], v['dekoder']['int8_v1']
+        lora, sam = v['acc8']['lora'], dict(cfg['sam'])
+        sam['modell_sha256'] = modell_pruefsumme(self._gesicht_modellpfad('checkpoints', sam['modell']))
+        return dict({k: cfg[k] for k in ('rezept', 'sigmas', 'ausschnitt', 'faktor', 'glaettung', 'gewicht_je_1080',
+                                        'min_bilder_gesicht', 'portraet_min_px', 'bilder')},
+                    sam=sam, modell=m['ref2va'], clip=m['clip'], vae_kodieren=m['vae_video'], vae_audio=m['vae_audio'],
+                    vae_dekoder={k: dek[k] for k in ('datei', 'sha256')}, lora=lora,
+                    lora_sha256=modell_pruefsumme(self._gesicht_modellpfad('loras', lora)),
+                    aufmerksamkeit=v['schnelle_aufmerksamkeit']['backend'],
+                    fuehrung='ton' if '<d>' in (info.get('prompt') or '') else 'stille')
+
+    def _gesicht_pruefen(self, d, eltern_hash=None):
+        alt = 'gesicht' in d
+        if not alt and not self.gesicht_verfuegbar():
+            raise ValueError('„Gesicht verbessern“ ist derzeit nicht eingerichtet.')
+        vorlagen = d.get('vorlagen') or []
+        original = [v for v in vorlagen if isinstance(v, dict) and v.get('rolle') == 'original']
+        if len(original) != 1 or original[0].get('art') != 'bibliothek':
+            raise ValueError('Bitte genau ein MP4 aus der Studio-Bibliothek wählen.')
+        try:
+            quelle, info, m, portraet, psha = self._gesicht_quelle(original[0].get('pfad'), eltern_hash)
+            qsha = datei_pruefsumme(quelle)
+            if (alt or 'quell_sha256' in d) and d.get('quell_sha256') != qsha:
+                raise ValueError('Das Ausgangsvideo wurde seitdem verändert oder seine Prüfsumme fehlt.')
+            if (alt or 'portraet_sha256' in d) and d.get('portraet_sha256') != psha:
+                raise ValueError(GESICHT_PORTRAET)
+            mit = [v for v in vorlagen if isinstance(v, dict) and v.get('rolle') == 'portraet']
+            if (alt and d.get('portraet') != portraet['pfad']) or (mit and mit != [portraet]):
+                raise ValueError('Das Porträt passt nicht zum Ausgangsvideo.')
+            g = self._gesicht_objekt(d['gesicht'] if alt else self._gesicht_rezept(info))
+        except OSError as ex:
+            raise ValueError('Video, Porträt oder eine Modelldatei lässt sich nicht lesen.') from ex
+        variation = d.get('variation', info.get('variation'))
+        if (alt and 'variation' not in d) or type(variation) is not int or not 0 <= variation < 2 ** 53:
+            raise ValueError('Die Variationsnummer fehlt oder ist ungültig.')
+        spur = d.get('spur_fingerabdruck')
+        if alt and (not isinstance(spur, str) or not re.fullmatch('[0-9a-f]{64}', spur)):
+            raise ValueError('Der gespeicherte Fingerabdruck der Gesichtsspur fehlt oder ist ungültig.')
+        rel = relativ(quelle, self.wurzel)
+        projekt = str(d.get('projekt', rel.split('/')[0] if '/' in rel else '') or '')
+        if projekt and projekt not in {p['name'] for p in self.projekte()}:
+            raise ValueError('Dieses Projekt gibt es nicht (mehr).')
+        return dict(art='video_gesicht', projekt=projekt, prompt='', negativ='', schritte=8, qualitaet=None, cfg=None,
+                    vorlagen=[dict(art='bibliothek', pfad=rel, rolle='original'), portraet], quelle=rel,
+                    breite=m['breite'], hoehe=m['hoehe'], bilder=m['bilder'], quell_bilder=m['bilder'],
+                    quell_sha256=qsha, portraet=portraet['pfad'], portraet_sha256=psha, variation=variation,
+                    gesicht=g, spur_vorbild=spur if alt else None, startbild=info['art'] == 'video_bild')
 
     def _hochrechnen_objekt(self, h):
         """Unveränderliche Rechenwerte prüfen, unabhängig von den heutigen Standards."""
@@ -3579,6 +3887,41 @@ class Studio:
         self.auftraege.append(a)
         return a
 
+    def _gesicht_folge_anlegen(self, eltern, nur_vorhanden=False):
+        while True:
+            with self._lock:
+                if eltern.get('gesicht_folge') != 'offen' or eltern['zustand'] != 'fertig' or not eltern.get('dateien'):
+                    return
+                rel = eltern['dateien'][0]
+                d = dict(art='video_gesicht', vorlagen=[dict(art='bibliothek', pfad=rel, rolle='original')],
+                         variation=eltern['variation'], projekt=eltern['projekt'])
+                aid, portraet_hash = eltern['id'], eltern.get('gesicht_portraet_sha256')
+            if nur_vorhanden and not self.datei(rel):
+                return
+            try:
+                if not portraet_hash:
+                    raise ValueError('Das verwendete Porträt konnte nicht bestätigt werden.')
+                felder = self._gesicht_pruefen(d, eltern_hash=portraet_hash)
+                grund = None
+            except ValueError as ex:
+                grund = str(ex)
+            with self._lock:
+                if (self._finden(aid) is not eltern or eltern.get('gesicht_folge') != 'offen'
+                        or eltern['zustand'] != 'fertig'):
+                    return
+                if eltern['dateien'][0] != rel:
+                    continue  # Das Video wurde während der Prüfung in ein anderes Projekt verschoben.
+                kind = next((x for x in self.auftraege if x.get('eltern') == aid), None)
+                if kind is None and grund is None:
+                    kind = self._anlegen(dict(felder, eltern=aid))
+                if kind is not None:
+                    eltern.update(gesicht_folge='angelegt', gesicht_auftrag=kind['id'])
+                    self._wecker.set()
+                else:
+                    eltern.update(gesicht_folge='abgelehnt', hinweis='Gesicht verbessern ließ sich nicht starten: ' + grund)
+                self._speichern()
+                return
+
     # ------------------------------------------------------------ Szenenfolge (Stufe 3p)
     # Szene 1 ist ein eigener Clip (aus Text, Startbild oder Referenzbildern), jede weitere verlängert das freigegebene
     # Video der Szene davor (Stufe 3m). Jede Szene bekommt den gemeinsamen Teil davor und den Zusatz gegen harte Schnitte
@@ -3778,8 +4121,18 @@ class Studio:
                 else:
                     self._abbruch.add(aid)
             elif was == 'wiederholen' and a['zustand'] in ('fehler', 'abgebrochen'):
+                if a.get('veroeffentlichen'):
+                    self._gesicht_veroeffentlichung_abgleichen(a)
+                    self._speichern()
+                    if a['zustand'] == 'fertig':
+                        return 409, {'fehler': 'Das Video ist schon fertig.'}
+                    if a.get('veroeffentlichen'):
+                        return 409, {'fehler': 'Die Veröffentlichung dieses Auftrags wurde noch nicht abgeschlossen.'}
                 a.update(zustand='wartet', schritt=None, meldung='', hinweis=None, dateien=[], prompt_id=None,
                          rechnen_ab=None, zwischenspeicher=None)
+                if a['art'] == 'video_gesicht':
+                    for k in ('gesicht_phase', 'portraet_rahmen', 'objekt', 'spur_fingerabdruck', 'wirksamkeit'):
+                        a.pop(k, None)
             elif was == 'entfernen' and a['zustand'] not in OFFEN:
                 self.auftraege.remove(a)
             else:
@@ -3850,9 +4203,12 @@ class Studio:
             self._bib = (0, None)
         return 200, {'verschoben': verschoben, 'fehler': fehler}
 
-    def papierkorb(self, pfade):
+    def papierkorb(self, pfade, grund=None):
         gesperrt = self._in_arbeit()
         ziele, fehler = [], []
+        ausschuss = {}
+        zeit = (time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+                if isinstance(grund, str) and grund in AUSSCHUSS_GRUENDE else None)
         for rel in pfade[:500]:
             pfad = self.datei(rel)
             if not pfad:
@@ -3861,10 +4217,28 @@ class Studio:
                 fehler.append(f'{os.path.basename(pfad)}: wird gerade als Vorlage verwendet.')
             else:
                 ziele += [pfad] + self._begleiter(pfad)
+                if zeit and ist_medium(os.path.basename(pfad)):
+                    try:
+                        info = self._info(pfad, os.stat(pfad), {}, nur_lesen=True) or {}
+                    except OSError:
+                        info = {}
+                    ausschuss[os.path.normcase(pfad)] = {
+                        'zeit': zeit, 'grund': grund, 'datei': relativ(pfad, self.wurzel),
+                        'art': info.get('art'), 'modell': info.get('modell'),
+                        'anbieter': info.get('anbieter') or 'lokal', 'turbo': bool(info.get('turbo')),
+                    }
         if ziele and not winapi.in_papierkorb(ziele):
             return 500, {'fehler': 'Windows konnte die Dateien nicht in den Papierkorb legen.'}
         with self._lock:
             self._bib = (0, None)
+            if ausschuss:
+                try:
+                    os.makedirs(os.path.dirname(self.ausschuss_datei), exist_ok=True)
+                    with open(self.ausschuss_datei, 'a', encoding='utf-8') as f:
+                        for eintrag in ausschuss.values():
+                            f.write(json.dumps(eintrag, ensure_ascii=False) + '\n')
+                except OSError:
+                    fehler.append('Der Ausschussgrund konnte nicht vollständig gespeichert werden.')
         return 200, {'anzahl': len([z for z in ziele if ist_medium(os.path.basename(z))]), 'fehler': fehler}
 
     def zeigen(self, rel=None, projekt=None):
@@ -3876,7 +4250,7 @@ class Studio:
             subprocess.Popen(['explorer.exe', '/select,', pfad])
             return 200, {'ok': True}
         ordner = os.path.join(self.wurzel, projekt) if projekt else self.wurzel
-        if not quellen.liegt_in(ordner, self.wurzel) or not os.path.isdir(ordner):
+        if not quellen.liegt_in(ordner, self.wurzel) or not os.path.isdir(ordner) or self._gesicht_intern(ordner):
             return 404, {'fehler': 'Diesen Ordner gibt es nicht (mehr).'}
         os.startfile(ordner)
         return 200, {'ok': True}
@@ -3887,7 +4261,7 @@ class Studio:
             pfade = winapi.dateien_waehlen('Clips wählen', 'Videos', list(VIDEO_ENDUNGEN), besitzer)
         else:
             pfade = winapi.dateien_waehlen('Bilder wählen', 'Bilder', list(BILD_ENDUNGEN), besitzer)
-        pfade = [os.path.normpath(p) for p in pfade][:int(self.s['max_vorlagen'])]
+        pfade = [os.path.normpath(p) for p in pfade if not self._gesicht_intern(p)][:int(self.s['max_vorlagen'])]
         self._gewaehlt.update(os.path.normcase(p) for p in pfade)
         return 200, {'pfade': pfade}
 
@@ -3900,7 +4274,7 @@ class Studio:
         if inst.nr > 1 and not self.comfy_zustand(inst=inst).get('laeuft'):
             return None
         wartend = [(x, self._bedarf(x)) for x in self.auftraege if x['zustand'] == 'wartet']
-        wartend = [(x, b) for x, b in wartend if (x['art'] != 'video_hochrechnen' or inst.nr == 1)
+        wartend = [(x, b) for x, b in wartend if (x['art'] not in VIDEO_GETEILT or inst.nr == 1)
                    and inst.kann(b) and self._darf_nehmen(inst, b)]
         return next((x for x, b in wartend if inst.bevorzugt(b)), wartend[0][0] if wartend else None)
 
@@ -4007,6 +4381,9 @@ class Studio:
     def _schleife(self, inst=None):
         inst = inst or self.instanzen[0]
         self._ort.inst = inst
+        if inst.nr == 1:
+            for eltern in list(self.auftraege):
+                self._gesicht_folge_anlegen(eltern, nur_vorhanden=True)
         while True:
             if any(x['zustand'] == 'wartet' for x in self.auftraege):
                 self._lage_auffrischen()
@@ -4048,6 +4425,7 @@ class Studio:
                         self._bib = (0, None)
                         self._folgen_abgleichen()  # ohne Prüfen startet hier die nächste Szene
                         self._speichern()
+                    self._gesicht_folge_anlegen(a)
 
     def _schritt(self, a, schritt, meldung):
         with self._lock:
@@ -4074,22 +4452,30 @@ class Studio:
             anmeldung, grund, geraete = self._platz(a)
             if grund is None:
                 stopp = threading.Event()
-                if anmeldung:
-                    # Die Anmeldung gilt für den ganzen Ablauf (Hochladen, Übergabe, Rechnen, Abbrechen), nicht erst ab
-                    # dem Rechnen (Astra, Stufe 8): ein eigener Faden verlängert sie alle 20 s.
-                    threading.Thread(target=self._anmeldung_halten, args=(anmeldung, stopp, a), daemon=True).start()
+                alter_versuch = a.get('versuch')
                 try:
+                    if anmeldung:
+                        # Die Anmeldung gilt für den ganzen Ablauf, auch beim Abbrechen.
+                        threading.Thread(target=self._anmeldung_halten, args=(anmeldung, stopp, a), daemon=True).start()
                     return self._rechnen(a, anmeldung, geraete)
                 finally:
                     stopp.set()
-                    if anmeldung:
-                        self.zentrale.abmelden(anmeldung['id'])
+                    try:
+                        if anmeldung and anmeldung.get('id'):
+                            self.zentrale.abmelden(anmeldung['id'])
+                    finally:
+                        if (a['art'] == 'video_gesicht' and a.get('versuch') != alter_versuch
+                                and not a.get('veroeffentlichen')):
+                            self._gesicht_arbeit_entfernen(a)
             self._schritt(a, 'platz', grund)
             self._warten(a, 10)
 
     def _anmeldung_halten(self, anmeldung, stopp, a):
         while not stopp.wait(20):
-            code, _ = self.zentrale.halten(anmeldung['id'], 120)
+            aid = anmeldung.get('id')
+            if not aid:
+                continue
+            code, _ = self.zentrale.halten(aid, 120)
             if code not in (0, 200):
                 self.log(f"Studio: Anmeldung von Auftrag {a['id']} ließ sich nicht verlängern (Code {code}).")
 
@@ -4109,14 +4495,15 @@ class Studio:
             if gruende:
                 return None, 'Wartet: ' + ' '.join(gruende), None
             inst = self._inst()
+            if a['art'] in VIDEO_GETEILT and inst.nr != 1:
+                vorgang = 'Hochrechnen' if a['art'] == 'video_hochrechnen' else 'Gesicht verbessern'
+                return None, f'{vorgang} wartet auf beide Grafikkarten im ersten Studio-Prozess.', None
             if a['art'] == 'video_hochrechnen':
-                if inst.nr != 1:
-                    return None, 'Hochrechnen wartet auf beide Grafikkarten im ersten Studio-Prozess.', None
                 if commit_frei_mib() < int(self.s['video']['hochrechnen']['commit_frei_mib']):
                     return None, 'Wartet auf Arbeitsspeicher.', None
             b = self._bedarf(a)
             verteilung, fehlend, zusatz = karten_waehlen(
-                antwort, b, inst, haupt_ohne_monitor=a['art'] == 'video_hochrechnen')
+                antwort, b, inst, haupt_ohne_monitor=a['art'] in VIDEO_GETEILT)
             if verteilung is None:
                 return None, ('Die Modellzentrale meldet keine Grafikkarten.' if not antwort.get('karten') else
                               'Dieser Auftrag braucht zwei Grafikkarten; die Modellzentrale meldet nur eine.'), None
@@ -4190,6 +4577,14 @@ class Studio:
                             hochrechnen=json.loads(json.dumps(h)), lora=h['lora'], lora_sha256=h['lora_sha256'],
                             quell_breite=a['quell_breite'], quell_hoehe=a['quell_hoehe'],
                             quell_sha256=a['quell_sha256'], sekunden=round(a['bilder'] / h['fps'], 2))
+            elif a['art'] == 'video_gesicht':
+                g = a['gesicht']
+                meta.update(modell='MiniMax-H3', modell_datei=g['modell'], gesicht=g,
+                            quell_sha256=a['quell_sha256'], portraet=a['portraet'], portraet_sha256=a['portraet_sha256'],
+                            sekunden=round(a['bilder'] / 24, 2))
+                for k in ('portraet_rahmen', 'objekt', 'spur_fingerabdruck', 'wirksamkeit'):
+                    if k in a:
+                        meta[k] = a[k]
             elif a['art'] == 'video_zeitlupe':
                 meta.update(modell='RIFE 4.25', modell_datei=v['zeitlupe']['modell'], faktor=a['faktor'])
             else:
@@ -4250,6 +4645,10 @@ class Studio:
             meta['tauschen'] = True
         if video and a.get('acc8'):
             meta['acc8'] = True
+        if a.get('gesicht') is True:
+            meta['gesicht'] = True
+            if a.get('gesicht_portraet_sha256'):
+                meta['gesicht_portraet_sha256'] = a['gesicht_portraet_sha256']
         if video and a.get('dmad'):
             meta['dmad'] = True
         if a.get('folge'):
@@ -4276,7 +4675,10 @@ class Studio:
         if not z['ordner_ok']:
             raise Fehler(AUSGABE_FALSCH)
         inst.letzte_rechenzeit = None
+        if a['art'] == 'video_gesicht':
+            return self._gesicht_rechnen(a, anmeldung, s['video'])
         namen = {}
+        portraet = gesicht_portraet_vorlage(a['art'], a['vorlagen']) if a.get('gesicht') is True else None
         if a['vorlagen']:
             self._schritt(a, 'vorlagen', 'Vorlagen werden an ComfyUI übergeben …')
         for v in a['vorlagen']:
@@ -4284,10 +4686,18 @@ class Studio:
                 if not self.datei(v['pfad']):
                     raise Fehler(f"Die Vorlage {v['pfad']} gibt es nicht mehr.")
                 name = v['pfad'] + ' [output]'  # ComfyUI liest direkt aus dem Studio, keine Kopie
+                if v is portraet:
+                    a['gesicht_portraet_sha256'] = datei_pruefsumme(self.datei(v['pfad']))
             else:
                 if not os.path.isfile(v['pfad']):
                     raise Fehler(f"Die Vorlage {v['pfad']} gibt es nicht mehr.")
-                name = self._hochladen(v['pfad'])
+                if v is portraet:
+                    with open(v['pfad'], 'rb') as f:
+                        daten = f.read()
+                    name = self._hochladen_daten(daten, os.path.basename(v['pfad']))
+                    a['gesicht_portraet_sha256'] = hashlib.sha256(daten).hexdigest()
+                else:
+                    name = self._hochladen(v['pfad'])
             namen.setdefault(v.get('rolle', 'vorlage'), []).append(name)
         grundname = {'bearbeiten': 'Bearbeitet', 'bild': 'Bild', 'verbessern': 'Verbessert',
                      'freistellen': 'Freigestellt', 'pose': 'Pose', 'video_zeitlupe': 'Zeitlupe',
@@ -4373,6 +4783,286 @@ class Studio:
         with self._lock:
             a.update(dateien=[relativ(p, self.wurzel) for p in neu], rechenzeit_s=rechenzeit)
 
+    @staticmethod
+    def _gesicht_echter_ordner(pfad):
+        st = os.lstat(pfad)
+        return stat.S_ISDIR(st.st_mode) and not (
+            getattr(st, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+    def _gesicht_arbeit_pruefen(self, a):
+        aid, versuch, arbeit = (a.get(k) for k in ('id', 'versuch', 'gesicht_arbeit'))
+        if not all(isinstance(n, str) and re.fullmatch(muster, n)
+                   for n, muster in ((aid, '[0-9a-f]{8}'), (versuch, '[0-9a-f]{16}'))):
+            raise Fehler('Der Versuchsordner lässt sich dem Auftrag nicht zuordnen.')
+        basis = os.path.abspath(os.path.join(self.wurzel, GESICHT_ORDNER))
+        erwartet = os.path.join(basis, f'{aid}-{versuch}')
+        if (arbeit != erwartet or not self._gesicht_echter_ordner(basis)
+                or not self._gesicht_echter_ordner(erwartet)
+                or os.path.dirname(os.path.realpath(erwartet)) != os.path.join(os.path.realpath(self.wurzel), GESICHT_ORDNER)):
+            raise Fehler('Der Versuchsordner liegt außerhalb seines vorgesehenen Pfads.')
+        return erwartet
+
+    def _gesicht_arbeit_anlegen(self, a):
+        if not re.fullmatch('[0-9a-f]{8}', a['id']):
+            raise Fehler('Der Versuchsordner lässt sich dem Auftrag nicht zuordnen.')
+        basis = os.path.abspath(os.path.join(self.wurzel, GESICHT_ORDNER))
+        os.makedirs(basis, exist_ok=True)
+        if not self._gesicht_echter_ordner(basis):
+            raise Fehler('Der Arbeitsordner für die Gesichtssuche ist eine Verknüpfung.')
+        versuch = secrets.token_hex(8)
+        arbeit = os.path.join(basis, f"{a['id']}-{versuch}")
+        os.mkdir(arbeit)
+        with self._lock:
+            a.update(gesicht_arbeit=arbeit, versuch=versuch)
+            self._speichern()
+        return self._gesicht_arbeit_pruefen(a)
+
+    def _gesicht_arbeit_entfernen(self, a):
+        try:
+            shutil.rmtree(self._gesicht_arbeit_pruefen(a))
+        except (OSError, Fehler):
+            self.log(f"Studio: Versuchsordner von Auftrag {a['id']} wurde nicht entfernt.")
+
+    def _gesicht_dateien(self, a, phase):
+        original, vorlage = a['vorlagen']
+        quelle = self.datei(original['pfad'])
+        portraet = self.datei(vorlage['pfad']) if vorlage['art'] == 'bibliothek' else vorlage['pfad']
+        try:
+            if not quelle or not quellen.liegt_in(os.path.realpath(quelle), os.path.realpath(self.wurzel)) \
+                    or datei_pruefsumme(quelle) != a['quell_sha256']:
+                raise ValueError('Das Ausgangsvideo wurde seitdem verändert.')
+            if not portraet or self._gesicht_intern(portraet) or not os.path.isfile(portraet) \
+                    or datei_pruefsumme(portraet) != a['portraet_sha256']:
+                raise ValueError(GESICHT_PORTRAET)
+            self._gesicht_objekt(a['gesicht'], phase)
+        except OSError as ex:
+            raise Fehler('Video, Porträt oder eine Modelldatei lässt sich nicht lesen.') from ex
+        except ValueError as ex:
+            raise Fehler(str(ex)) from ex
+        return quelle, portraet
+
+    @staticmethod
+    def _gesicht_pngs(aus, knoten, arbeit, rel, praefix, bilder):
+        reihe = (aus.get(knoten) or {}).get('images')
+        if not isinstance(reihe, list) or len(reihe) != bilder:
+            raise Fehler(f'ComfyUI lieferte für {praefix} keine vollständige Bildfolge.')
+        muster = re.compile(re.escape(praefix) + r'_(\d{5,})_\.png')
+        echt = os.path.realpath(arbeit)
+        namen, nummern = [], []
+        for o in reihe:
+            name = o.get('filename') if isinstance(o, dict) else None
+            treffer = muster.fullmatch(name) if isinstance(name, str) else None
+            if not treffer or o.get('type') != 'output' or o.get('subfolder') not in (rel, rel.replace('/', '\\')):
+                raise Fehler(f'ComfyUI meldet für {praefix} eine unerwartete Datei.')
+            pfad = os.path.join(arbeit, name)
+            if os.path.dirname(os.path.realpath(pfad)) != echt or not os.path.isfile(pfad):
+                raise Fehler(f'Ein PNG für {praefix} fehlt im Versuchsordner.')
+            namen.append(name)
+            nummern.append(int(treffer[1]))
+        if nummern != list(range(nummern[0], nummern[0] + bilder)):
+            raise Fehler(f'Die PNGs für {praefix} sind nicht lückenlos in Bildreihenfolge.')
+        return namen
+
+    def _gesicht_werkzeug(self, a, arbeit, *argumente):
+        self._pruefe_abbruch(a)
+        skript = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gesicht_werkzeug.py')
+        try:
+            gruppe = winapi.Prozessgruppe([self._gesicht_python(), '-I', '-B', '-X', 'utf8', skript,
+                                            *argumente, '--arbeit', arbeit], arbeit)
+        except OSError as ex:
+            raise Fehler('Das Werkzeug für „Gesicht verbessern“ konnte nicht starten.') from ex
+        try:
+            while True:
+                try:
+                    out, err = gruppe.prozess.communicate(timeout=0.5)
+                    break
+                except subprocess.TimeoutExpired:
+                    if a['id'] in self._abbruch:
+                        gruppe.beenden()
+                        gruppe.prozess.communicate()
+                        raise Abgebrochen()
+            self._pruefe_abbruch(a)
+            if gruppe.prozess.returncode:
+                meldung = err.decode('utf-8', 'replace').splitlines()
+                text = meldung[0] if meldung and meldung[0].startswith('Gesicht verbessern: ') else ''
+                raise Fehler(text[:240] or 'Das Werkzeug für „Gesicht verbessern“ ist fehlgeschlagen.')
+            try:
+                ergebnis = json.loads(out.decode('utf-8'))
+                if len(out.splitlines()) != 1 or not isinstance(ergebnis, dict):
+                    raise ValueError
+            except ValueError as ex:
+                raise Fehler('Das Werkzeug für „Gesicht verbessern“ lieferte kein gültiges Ergebnis.') from ex
+            return ergebnis
+        finally:
+            gruppe.schliessen()
+
+    def _gesicht_phase(self, a, phase):
+        self._pruefe_abbruch(a)
+        with self._lock:
+            if not a.get('rechnen_ab'):
+                a.update(rechnen_ab=time.time(), erwartet_s=self._erwartet(a))
+            a['gesicht_phase'] = phase
+            self._speichern()
+
+    def _gesicht_anmeldung(self, a, anmeldung, v):
+        if self.zentrale.halten(anmeldung['id'], 120)[0] == 200:
+            return v
+        self.zentrale.abmelden(anmeldung.pop('id'))
+        while True:
+            self._pruefe_abbruch(a)
+            neu, grund, geraete = self._platz(a)
+            if grund is None and neu:
+                anmeldung.update(neu)
+                return mit_geraeten(self.s, geraete, self._inst().lokal)['video']
+            self._schritt(a, 'platz', grund or 'Wartet auf die Platzanmeldung.')
+            self._warten(a, 10)
+
+    def _gesicht_rechnen(self, a, anmeldung, v):
+        if not anmeldung or not anmeldung.get('id'):
+            raise Fehler('Für „Gesicht verbessern“ fehlt die Platzanmeldung.')
+        g = a['gesicht']
+        self._gesicht_phase(a, 'Gesicht suchen')
+        quelle, portraet = self._gesicht_dateien(a, 'suche')
+        arbeit = self._gesicht_arbeit_anlegen(a)
+        rel = relativ(arbeit, self.wurzel)
+        originalbild = 'vorlage' + os.path.splitext(portraet)[1].lower()
+        with open(portraet, 'rb') as f:
+            daten = f.read()
+        if hashlib.sha256(daten).hexdigest() != a['portraet_sha256']:
+            raise Fehler(GESICHT_PORTRAET)
+        with open(os.path.join(arbeit, originalbild), 'xb') as f:
+            f.write(daten)
+        graph = gesicht_finden_graph(g, a['vorlagen'][0]['pfad'] + ' [output]', f'{rel}/{originalbild} [output]', rel)
+        aus = self._comfy_rechnen(a, graph, {}, anmeldung).get('outputs') or {}
+
+        self._gesicht_phase(a, 'Ausschnitt vorbereiten')
+        self._schritt(a, 'gesicht_cpu', '')
+        self._gesicht_arbeit_pruefen(a)
+        rahmen = gesicht_portraet_rahmen(aus)
+        reihen = [self._gesicht_pngs(aus, str(102 + 3 * n), arbeit, rel, f'objekt-{n}', g['bilder'])
+                  for n in range(g['sam']['max_objekte'])]
+        masken, portr, beschnitt, einstellungen = (os.path.join(arbeit, f'{n}.json') for n in
+                                                   ('masken', 'portraet-rahmen', 'startbeschnitt', 'einstellungen'))
+        self._schreiben(masken, reihen)
+        self._schreiben(portr, rahmen)
+        if a['startbild']:
+            self._schreiben(beschnitt, [a['breite'], a['hoehe']])
+        self._schreiben(einstellungen, dict(g, formate=[[f['breite'], f['hoehe']] for f in v['formate']]))
+        ergebnis = self._gesicht_werkzeug(a, arbeit, 'ausschnitt', '--quelle', quelle, '--masken', masken,
+                                          '--portraet', os.path.join(arbeit, originalbild), '--portraet-rahmen', portr,
+                                          '--startbeschnitt', beschnitt if a['startbild'] else '-',
+                                          '--fuehrung', g['fuehrung'], '--einstellungen', einstellungen)
+        if ergebnis.get('ergebnis') == 'nichts' and isinstance(ergebnis.get('grund'), str) and ergebnis['grund']:
+            a.update(hinweis=ergebnis['grund'], rechenzeit_s=round(time.time() - a['rechnen_ab'], 1))
+            return
+        felder = ('portraet_rahmen', 'objekt', 'spur_fingerabdruck', 'wirksamkeit')
+        spur = ergebnis.get('spur_fingerabdruck')
+        if (ergebnis.get('ergebnis') != 'rechnen' or not all(k in ergebnis for k in felder)
+                or not isinstance(spur, str) or not re.fullmatch('[0-9a-f]{64}', spur)):
+            raise Fehler('Das Werkzeug lieferte keinen gültigen Gesichtsausschnitt.')
+        a.update({k: ergebnis[k] for k in felder})
+        if a.get('spur_vorbild') and a['spur_vorbild'] != spur:
+            a['hinweis'] = GESICHT_SPUR
+
+        v = self._gesicht_anmeldung(a, anmeldung, v)
+        self._gesicht_dateien(a, 'rechnen')
+        self._gesicht_arbeit_pruefen(a)
+        self._gesicht_phase(a, 'Gesicht neu rechnen')
+        graph = gesicht_rechnen_graph(a, v, rel, f'{rel}/ausschnitt.mkv [output]',
+                                      f'{rel}/fuehrung.wav [output]', f'{rel}/portraet.png [output]')
+        aus = self._comfy_rechnen(a, graph, {}, anmeldung).get('outputs') or {}
+
+        self._gesicht_phase(a, 'Einsetzen')
+        self._schritt(a, 'gesicht_cpu', '')
+        self._gesicht_arbeit_pruefen(a)
+        bilder = os.path.join(arbeit, 'bilder.json')
+        self._schreiben(bilder, self._gesicht_pngs(aus, '61', arbeit, rel, 'h3', g['bilder']))
+        ziel = os.path.join(arbeit, 'ergebnis.mp4')
+        fertig = self._gesicht_werkzeug(a, arbeit, 'einsetzen', '--quelle', quelle, '--bilder', bilder, '--ziel', ziel)
+        if (fertig.get('ergebnis') != 'fertig' or not isinstance(fertig.get('mux'), dict)
+                or not os.path.isfile(ziel) or os.path.dirname(os.path.realpath(ziel)) != os.path.realpath(arbeit)):
+            raise Fehler('Das Werkzeug lieferte kein geprüftes Video.')
+        self._gesicht_veroeffentlichen(a, ziel)
+
+    def _gesicht_eigene_json(self, a, ziel, versuch):
+        pfad = ziel + '.json'
+        if os.path.dirname(os.path.realpath(pfad)) != os.path.realpath(os.path.dirname(ziel)):
+            return False
+        info = self._lesen(pfad)
+        return isinstance(info, dict) and info.get('auftrag') == a['id'] and info.get('versuch') == versuch
+
+    def _gesicht_json_zuruecknehmen(self, a, ziel, versuch):
+        if self._gesicht_eigene_json(a, ziel, versuch):
+            arbeit = self._gesicht_arbeit_pruefen(a)
+            os.rename(ziel + '.json', os.path.join(arbeit, 'zurueck-' + secrets.token_hex(8) + '.json'))
+
+    def _gesicht_veroeffentlichung_abgleichen(self, a):
+        nachweis = a['veroeffentlichen']
+        rel, versuch = nachweis['ziel'], nachweis['versuch']
+        ziel = absolut(rel, self.wurzel)
+        if (not ziel or not re.fullmatch(r'Gesicht_\d{5,}_\.mp4', os.path.basename(ziel))
+                or self._gesicht_intern(ziel) or not quellen.liegt_in(os.path.realpath(ziel), os.path.realpath(self.wurzel))
+                or not versuch or a.get('versuch') != versuch):
+            self.log(f"Studio: Veröffentlichung von Auftrag {a['id']} ließ sich nicht zuordnen.")
+            return
+        if self._gesicht_eigene_json(a, ziel, versuch):
+            entwurf = os.path.join(a.get('gesicht_arbeit') or '', 'ergebnis.mp4')
+            if os.path.isfile(ziel) and not os.path.isfile(entwurf):
+                a.update(zustand='fertig', schritt=None, meldung='', dateien=[rel],
+                         beendet=time.time(), rechenzeit_s=(self._lesen(ziel + '.json') or {}).get('rechenzeit_s'))
+            else:
+                try:
+                    self._gesicht_json_zuruecknehmen(a, ziel, versuch)
+                except (OSError, Fehler):
+                    self.log(f"Studio: Begleitdatei von Auftrag {a['id']} konnte nicht zurückgenommen werden.")
+                    return
+        a.pop('veroeffentlichen')
+
+    def _gesicht_veroeffentlichen(self, a, mp4):
+        arbeit = self._gesicht_arbeit_pruefen(a)
+        ordner = os.path.join(self.wurzel, a['projekt'])
+        if not quellen.liegt_in(os.path.realpath(ordner), os.path.realpath(self.wurzel)) or self._gesicht_intern(ordner):
+            raise Fehler('Der Projektordner ist kein Studio-Ordner.')
+        with self._lock:
+            self._pruefe_abbruch(a)
+            versuch, nummer = a['versuch'], 0
+            rechenzeit = round(time.time() - a['rechnen_ab'], 1)
+            while True:
+                nummer += 1
+                name = f'Gesicht_{nummer:05d}_.mp4'
+                ziel = os.path.join(ordner, name)
+                if os.path.lexists(ziel) or os.path.lexists(ziel + '.json'):
+                    continue
+                rel = relativ(ziel, self.wurzel)
+                a['veroeffentlichen'] = {'ziel': rel, 'versuch': versuch}
+                self._speichern()
+                entwurf = os.path.join(arbeit, 'begleit.json')
+                self._schreiben(entwurf, dict(self._meta(a), datei=name, versuch=versuch, rechenzeit_s=rechenzeit,
+                                              erstellt=time.strftime('%Y-%m-%dT%H:%M:%S')))
+                try:
+                    os.rename(entwurf, ziel + '.json')
+                except FileExistsError:
+                    continue
+                try:
+                    os.rename(mp4, ziel)
+                except OSError as ex:
+                    self._gesicht_json_zuruecknehmen(a, ziel, versuch)
+                    if isinstance(ex, FileExistsError):
+                        continue
+                    a.pop('veroeffentlichen')
+                    self._speichern()
+                    raise Fehler('Das fertige Video konnte nicht veröffentlicht werden.') from ex
+                nachweis = a.pop('veroeffentlichen')
+                a.update(zustand='fertig', schritt=None, meldung='', dateien=[rel],
+                         rechenzeit_s=rechenzeit, beendet=time.time())
+                try:
+                    self._speichern()
+                except OSError:
+                    a['veroeffentlichen'] = nachweis
+                    a['zustand'] = 'laeuft'
+                    raise
+                return
+
     def _modell3d_ablegen(self, neu, meta):
         """3D-Modell: Die GLB-Datei bekommt den Stamm ihres Vorschau-Videos (ComfyUI zählt beide getrennt hoch); nur das
         Video bekommt Begleitdaten, sie nennen die 3D-Datei. -> [Video]"""
@@ -4424,16 +5114,18 @@ class Studio:
         except (urllib.error.URLError, OSError) as e:
             raise ComfyAus(str(e))
 
-    def _ausgaben(self, eintrag):
+    def _ausgaben(self, eintrag, art=None):
         """Bilddateien eines fertigen ComfyUI-Auftrags -> (vorhandene Pfade im Studio, Zahl der fehlenden)."""
         da, fehlend = [], 0
+        if art == 'video_gesicht':
+            return da, fehlend
         for knoten in (eintrag.get('outputs') or {}).values():
             # SaveImage und SaveVideo melden ihre Dateien unter „images“ (Videos mit „animated“).
             for o in [x for liste in knoten.values() if isinstance(liste, list) for x in liste if isinstance(x, dict)]:
                 if o.get('type') != 'output' or not o.get('filename'):
                     continue
                 pfad = os.path.normpath(os.path.join(self.wurzel, o.get('subfolder') or '', o['filename']))
-                if quellen.liegt_in(pfad, self.wurzel) and os.path.isfile(pfad):
+                if quellen.liegt_in(pfad, self.wurzel) and os.path.isfile(pfad) and not self._gesicht_intern(pfad):
                     da.append(pfad)
                 else:
                     fehlend += 1
@@ -4478,7 +5170,9 @@ class Studio:
         if not pid:
             raise Fehler('ComfyUI hat den Auftrag nicht angenommen.')
         with self._lock:
-            a.update(prompt_id=pid, rechnen_ab=time.time(), erwartet_s=self._erwartet(a))
+            a.update(prompt_id=pid, erwartet_s=self._erwartet(a))
+            if a['art'] != 'video_gesicht' or not a.get('rechnen_ab'):
+                a['rechnen_ab'] = time.time()
             a.setdefault('prompt_ids', []).append(pid)
         self._schritt(a, 'rechnet', 'Rechnet …')
         letzter_puls, unbekannt, stumm = time.time(), 0, 0
@@ -4518,8 +5212,9 @@ class Studio:
             wartend = [x[1] for x in q.get('queue_pending', [])]
             if pid in wartend and pid not in laufend:
                 self._schritt(a, 'comfy', 'ComfyUI rechnet noch einen anderen Auftrag; dieser ist als Nächstes dran.')
-                with self._lock:
-                    a['rechnen_ab'] = time.time()
+                if a['art'] != 'video_gesicht':
+                    with self._lock:
+                        a['rechnen_ab'] = time.time()
             elif pid in laufend:
                 if a.get('schritt') != 'rechnet':
                     self._schritt(a, 'rechnet', 'Rechnet …')

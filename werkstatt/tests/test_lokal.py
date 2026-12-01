@@ -221,6 +221,39 @@ class ModellWelt:
         raise AssertionError(ziel)
 
 
+class KatalogAusblenden(unittest.TestCase):
+    def setUp(self):
+        self.flyx = dict(id='flyx-concept-27b', art='llamacpp', name='Qwen Concept 27B · FLYX',
+                         port=8116, modell_id='qwen-concept-27b-flyx', untertitel='128K Kontext')
+        konfig = {'eintraege': [dict(NINFER, ausgeblendet=True), STRATA, dict(POLY, ausgeblendet=False), self.flyx]}
+        self.lokal = auswertung.Lokal({'zentrale_config': 'zentrale.json'})
+        self.welt = ModellWelt()
+        self.welt.ports.append(('127.0.0.1', self.flyx['port'], 1))
+        self.enterContext(mock.patch.object(auswertung, '_json_datei', return_value=konfig))
+        self.enterContext(mock.patch.object(auswertung._OHNE_PROXY, 'open', side_effect=self.welt.oeffnen))
+        self.enterContext(mock.patch.object(auswertung.winapi, 'lauschende_ports', return_value=self.welt.ports))
+
+    def test_katalog_zeigt_ausgeblendetes_modell_nur_solange_es_geladen_ist(self):
+        sichtbar = ['flash-next-strata', 'ornith-polystrata', 'flyx-concept-27b']
+        for kennungen, erwartet in ((['fremd'], sichtbar), ([NINFER['modell_id']], ['ninfer', *sichtbar]),
+                                    ([], sichtbar)):
+            with self.subTest(kennungen=kennungen):
+                self.welt.modelle[NINFER['port']] = kennungen
+                self.assertEqual([m['modell'] for m in self.lokal.katalog()], erwartet)
+
+    def test_ausgeblendetes_modell_bleibt_fuer_bestehendes_profil_bekannt(self):
+        profil = {'modell': 'ninfer'}
+        self.assertEqual(self.lokal.kontext(profil), 131072)
+        self.assertEqual(self.lokal.verfuegbar(profil, frisch=True),
+                         (False, f"{NINFER['name']} ist nicht geladen. Bitte in der Modellzentrale laden."))
+        self.welt.modelle[NINFER['port']] = [NINFER['modell_id']]
+        self.assertEqual(self.lokal.verfuegbar(profil, frisch=True), (True, ''))
+
+    def test_flyx_ist_mit_seiner_kennung_verfuegbar(self):
+        self.welt.modelle[self.flyx['port']] = ['qwen-concept-27b-flyx']
+        self.assertEqual(self.lokal.verfuegbar({'modell': 'flyx-concept-27b'}, frisch=True), (True, ''))
+
+
 class Qwen27(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

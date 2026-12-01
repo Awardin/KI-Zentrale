@@ -1,0 +1,147 @@
+# DSH-Anbieter, die am 01.12.2026 ausgeblendet wurden (Modelle in der Zentrale ausgeblendet, teils auf D).
+# Zum Reaktivieren den Block unter providers: in ~/.dsh/profiles/desktop/cordis.patch.yml zurückkopieren
+# (DSH Desktop vorher schließen). Namen nennen noch die Karten vom Stand vor dem 01.12.2026
+# (seither Monitor an der FE, feste Einträge auf der Suprim).
+      ninfer-local:
+        displayName: NInfer 1 – FE (128K)
+        api: openai-completions
+        baseURL: http://127.0.0.1:8080/v1
+        models:
+          - id: qwen3.8-27b-ninfer-groupwise
+            name: Qwen3.8-27B · NInfer 1 · FE · 128K
+            contextWindow: 131072
+            # 29.10.2026: 8192 war mit Denken zu knapp; 16384 passt nach DSH-Verdichtung (~80 % = 105K) noch ins Fenster
+            maxTokens: 16384
+        apiKeyEnv: NINFER_LOCAL_API_KEY
+      ninfer2-local:
+        displayName: NInfer 2 – Suprim (96K)
+        api: openai-completions
+        baseURL: http://127.0.0.1:8081/v1
+        models:
+          - id: qwen3.8-27b-ninfer-2
+            name: Qwen3.8-27B · NInfer 2 · Suprim · 96K
+            contextWindow: 98304
+            # Verdichtung bei ~80 % (78,6K) + 16384 Antwort = ~95K < 98304
+            maxTokens: 16384
+        apiKeyEnv: NINFER_LOCAL_API_KEY
+      qwen27-3080:
+        displayName: Qwen 27B – RTX 3080 lokal
+        api: openai-completions
+        baseURL: http://127.0.0.1:8103/v1
+        models:
+          - id: qwen3.8-27b-gsq-iq3s
+            name: Qwen3.8-27B · IQ3_S · RTX 3080 · 128K
+            contextWindow: 131072
+            # 29.10.2026: 32768 + Verdichtung bei ~105K ginge über 128K (llama-server lehnt dann mit 400 ab)
+            maxTokens: 16384
+            input:
+              - text
+              - image
+        apiKeyEnv: STRATA_LOCAL_API_KEY
+      qwen27-abl-3080:
+        displayName: Qwen 27B unzensiert – RTX 3080
+        api: openai-completions
+        baseURL: http://127.0.0.1:8105/v1
+        models:
+          - id: qwen3.8-27b-abliterated-iq4xs
+            name: Qwen3.8-27B · unzensiert · IQ4_XS · RTX 3080 · 120K
+            contextWindow: 122880
+            # Verdichtung bei ~80 % (98,3K) + 24576 Antwort (Denken ohne Budget) = 122,9K = 122880
+            maxTokens: 24576
+            input:
+              - text
+              - image
+        apiKeyEnv: STRATA_LOCAL_API_KEY
+      qwen27-unsloth-fe:
+        displayName: Qwen 27B Q4 – FE (128K)
+        api: openai-completions
+        baseURL: http://127.0.0.1:8106/v1
+        models:
+          - id: qwen3.8-27b-unsloth-q4kxl
+            name: Qwen3.8-27B · Unsloth Q4 · RTX 3090 FE · 128K
+            contextWindow: 131072
+            # Verdichtung bei ~80 % (104,9K) + 26214 Antwort (Denken ohne Budget) = 131072
+            maxTokens: 26214
+            input:
+              - text
+              - image
+        apiKeyEnv: STRATA_LOCAL_API_KEY
+      # 18.11.2026: Apex-35B (Zentrale-Eintrag apex-35b, Port 8110). llama-server nimmt jeden Modellnamen an;
+      # das Modell in DSH muss zur Variante passen, die in der Zentrale gestartet ist (256K oder 128K).
+      apex-local:
+        displayName: Apex-35B – lokal (eine RTX 3090)
+        api: openai-completions
+        baseURL: http://127.0.0.1:8110/v1
+        models:
+          - id: apex-35b-q4km
+            name: Apex-35B · Q4_K_M · 256K (Zentrale „256K“, nur FE)
+            contextWindow: 262144
+            # Verdichtung bei ~80 % (209,7K) + 52428 Antwort = 262144
+            maxTokens: 52428
+            input:
+              - text
+          - id: apex-35b-q4km-128k
+            name: Apex-35B · Q4_K_M · 128K (Zentrale „128K“ oder „128K Suprim“)
+            contextWindow: 131072
+            # Verdichtung bei ~80 % (104,9K) + 26214 Antwort = 131072
+            maxTokens: 26214
+            input:
+              - text
+        apiKeyEnv: STRATA_LOCAL_API_KEY
+      # 19.11.2026: DaisyRose-27B (Zentrale-Eintrag daisyrose-27b, Port 8111, llama-server b12549, fest auf der FE)
+      daisyrose-local:
+        displayName: DaisyRose 27B – FE (128K)
+        api: openai-completions
+        baseURL: http://127.0.0.1:8111/v1
+        models:
+          - id: daisyrose-27b-q4km
+            name: DaisyRose-27B · Q4_K_M · RTX 3090 FE · 128K
+            contextWindow: 131072
+            # Verdichtung bei ~80 % (104,9K) + 26214 Antwort = 131072
+            maxTokens: 26214
+            input:
+              - text
+              - image
+        apiKeyEnv: STRATA_LOCAL_API_KEY
+      # 26.11.2026: Inkling 2 Mini SQ-20 (Zentrale-Eintrag inkling-2-mini, Port 8114, Strata-Testinstallation 0.2.22,
+      # eine RTX 3090 nach Kartenwahl). Strata nimmt jeden Modellnamen an; DSpark je nach Zentrale-Variante.
+      inkling-local:
+        displayName: Inkling 2 Mini – lokal (eine RTX 3090, 128K)
+        api: openai-completions
+        baseURL: http://127.0.0.1:8114/v1
+        models:
+          - id: inkling-2-mini-sq-20
+            name: Inkling-2-Mini · SQ-20 · Strata · 128K
+            contextWindow: 131072
+            # Verdichtung bei ~80 % (104,9K) + 26214 Antwort = 131072
+            maxTokens: 26214
+            input:
+              - text
+              - image
+        apiKeyEnv: STRATA_LOCAL_API_KEY
+      ornith-ollama:
+        displayName: Ornith – Ollama lokal
+        api: openai-completions
+        baseURL: http://127.0.0.1:11434/v1
+        models:
+          - id: ornith-q6-256k:latest
+            name: Ornith 1.5 Q6 · 256K · beide Karten
+            contextWindow: 262144
+            maxTokens: 49152
+            input:
+              - text
+              - image
+        apiKeyEnv: STRATA_LOCAL_API_KEY
+      ornith-polystrata:
+        displayName: Ornith – PolyStrata (eine Karte)
+        api: openai-completions
+        baseURL: http://127.0.0.1:8097/v1
+        models:
+          - id: ornith-1.5-35b-a3b-q4_k_m-ollama
+            name: Ornith 1.5 Q4 · PolyStrata 128K
+            contextWindow: 131072
+            maxTokens: 65536
+            input:
+              - text
+              - image
+        apiKeyEnv: STRATA_LOCAL_API_KEY

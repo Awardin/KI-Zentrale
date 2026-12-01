@@ -44,6 +44,7 @@ let VERLAUF = [];
 const lokaleMeldungen = [];
 const karten = new Map();
 const zeilen = new Map();
+const weitereAnzahl = h('span');
 
 const kartenName = (i) => STAND?.karten.find((k) => k.index === Number(i))?.kurz
   || KONFIG?.karten_namen?.[String(i)] || `Karte ${i}`;
@@ -191,6 +192,11 @@ function zeilenAnlegen() {
     if (!gruppen.has(e.gruppe)) gruppen.set(e.gruppe, []);
     gruppen.get(e.gruppe).push(e);
   }
+  const weitere = h('details', { class: 'gruppe weitere' },
+    h('summary', {}, 'Weitere Modelle (ausgeblendet, ', weitereAnzahl, ')'),
+    h('p', { text: 'Diese Modelle nutzt du gerade nicht. Liegt ein Modell auf Laufwerk D, erst zurückkopieren, dann starten.' }));
+  let anzahlWeitere = 0;
+  const wurzel = $('#gruppen');
   for (const [titel, liste] of gruppen) {
     const abschnitt = h('section', { class: 'gruppe' }, h('h2', { text: titel }));
     for (const e of liste) {
@@ -214,11 +220,24 @@ function zeilenAnlegen() {
           wahl ? h('label', { class: 'e-variante' }, e.art === 'ollama' ? 'Laden mit ' : 'Starten mit ', wahl) : null),
         h('div', { class: 'e-zustand', 'aria-live': 'polite' }, pille, detail),
         knoepfe);
-      zeilen.set(e.id, { e, pille, detail, knoepfe, wahl, schluessel: '' });
-      abschnitt.append(el);
+      let gruppenPlatz = null;
+      let weitererPlatz = null;
+      if (e.ausgeblendet === true) {
+        // Beide Plätze halten die Reihenfolge fest, auch wenn mehrere Zeilen gleichzeitig wechseln.
+        gruppenPlatz = document.createComment('');
+        weitererPlatz = document.createComment('');
+        abschnitt.append(gruppenPlatz);
+        weitere.append(weitererPlatz, el);
+        anzahlWeitere++;
+      } else {
+        abschnitt.append(el);
+      }
+      zeilen.set(e.id, { e, el, gruppenPlatz, weitererPlatz, pille, detail, knoepfe, wahl, schluessel: '' });
     }
-    $('#gruppen').append(abschnitt);
+    wurzel.append(abschnitt);
   }
+  weitereAnzahl.textContent = anzahlWeitere;
+  wurzel.append(weitere);
 }
 
 function knoepfeFuer(e, s, beschaeftigt) {
@@ -244,8 +263,15 @@ function knoepfeFuer(e, s, beschaeftigt) {
 }
 
 function zeilenZeichnen() {
+  let anzahlWeitere = 0;
   for (const [id, z] of zeilen) {
     const s = STAND.eintraege[id] || { zustand: 'aus', detail: '' };
+    if (z.weitererPlatz) {
+      const aus = s.zustand === 'aus';
+      const platz = aus ? z.weitererPlatz : z.gruppenPlatz;
+      if (z.el.previousSibling !== platz) platz.after(z.el);
+      if (aus) anzahlWeitere++;
+    }
     z.pille.textContent = zustandText(z.e, s.zustand);
     z.pille.dataset.zustand = s.zustand;
     z.detail.textContent = s.detail || '';
@@ -257,6 +283,7 @@ function zeilenZeichnen() {
       z.knoepfe.replaceChildren(...knoepfeFuer(z.e, s, !!AKTION));
     }
   }
+  if (weitereAnzahl.textContent !== String(anzahlWeitere)) weitereAnzahl.textContent = anzahlWeitere;
 }
 
 // ------------------------------------------------------------------ Dialoge

@@ -522,7 +522,8 @@ class Lokal(Anbieter):
         d = _json_datei(self.cfg['zentrale_config']) or {}
         return ({e['id']: e for e in d.get('eintraege', [])
                  if e['art'] in ('ollama', 'ninfer', 'strata', 'polystrata')
-                 or (e['art'] == 'llamacpp' and e['id'] in ('qwen27-unsloth', 'qwen27-iq3s', 'apex-35b'))}, d.get('ollama', {}))
+                 or (e['art'] == 'llamacpp' and e['id'] in (
+                     'qwen27-unsloth', 'qwen27-iq3s', 'apex-35b', 'flyx-concept-27b'))}, d.get('ollama', {}))
 
     @staticmethod
     def _kennungen(e):
@@ -570,20 +571,34 @@ class Lokal(Anbieter):
             optionen['num_ctx'] = kontext
         return optionen
 
+    @staticmethod
+    def _kontext(e, geladen):
+        # Kontext: geladen laut Ollama, sonst die Standardvariante der Zentrale, sonst aus dem Untertitel.
+        kontext = geladen.get(e.get('tag')) if e['art'] == 'ollama' else None
+        if not kontext and e.get('varianten'):
+            v = next((x for x in e['varianten'] if x.get('standard')), e['varianten'][0])
+            kontext = (v.get('ollama_optionen') or {}).get('num_ctx') or v.get('kontext')
+        if not kontext:
+            k = re.search(r'(\d+)\s*K\b', e.get('untertitel', ''))
+            kontext = int(k.group(1)) * 1024 if k else None
+        return kontext
+
+    def kontext(self, profil):
+        eintraege, ollama = self._eintraege()
+        e = eintraege.get(profil['modell'])
+        if not e:
+            return None
+        geladen = self._gemerkt('kontexte', 5, lambda: self._ollama_kontexte(ollama)) if e['art'] == 'ollama' else {}
+        return self._kontext(e, geladen)
+
     def katalog(self):
         eintraege, ollama = self._eintraege()
         geladen = self._gemerkt('kontexte', 5, lambda: self._ollama_kontexte(ollama))
         out = []
         for e in eintraege.values():
-            # Kontext: geladen laut Ollama, sonst die Standardvariante der Zentrale, sonst aus dem Untertitel.
-            kontext = geladen.get(e.get('tag')) if e['art'] == 'ollama' else None
-            if not kontext and e.get('varianten'):
-                v = next((x for x in e['varianten'] if x.get('standard')), e['varianten'][0])
-                kontext = (v.get('ollama_optionen') or {}).get('num_ctx') or v.get('kontext')
-            if not kontext:
-                k = re.search(r'(\d+)\s*K\b', e.get('untertitel', ''))
-                kontext = int(k.group(1)) * 1024 if k else None
-            out.append({'modell': e['id'], 'name': e['name'], 'kontext': kontext,
+            if e.get('ausgeblendet') is True and not self._geladen(e, ollama):
+                continue
+            out.append({'modell': e['id'], 'name': e['name'], 'kontext': self._kontext(e, geladen),
                         'stufen': [], 'stufe_standard': None, 'beschreibung': e.get('wofuer', '')})
         return out
 
