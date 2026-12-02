@@ -113,5 +113,72 @@
         "geprueft": {"datum": "2026-11-29", "task_id": "e7bf681d07f224a516d3a91592dd9eb4"}
       }
     }
+  },
+  {
+    "id": "kling-4-0",
+    "revision": 1,
+    "name": "Kling 4.0",
+    "arten": {"video_bild": "kling-4.0/keyframe-to-video"},
+    "buchung_ab": "annahme",
+    "frist_sekunden": 2400,
+    "prompt_feld": "prompt",
+    "format_feld": "aspect_ratio",
+    "formate": {
+      "breit": "16:9", "hoch": "9:16", "quadrat": "1:1",
+      "quer169": "16:9", "video169": "16:9", "hoch916": "9:16", "video916": "9:16"
+    },
+    "startbild_feld": "first_frame_url",
+    "endbild_feld": "last_frame_url",
+    "max_vorlagen": 2,
+    "anzahl_max": 1,
+    "feste_felder": {},
+    "stufen": {
+      "1080p_5s": {
+        "name": "1080p · 5 s",
+        "felder": {"resolution": "1080p", "duration": 5},
+        "preis_art": "fest",
+        "preis_credits": 212.5,
+        "preis_stand": "2026-11-29",
+        "geprueft": {"datum": "2026-11-29", "task_id": "6b844899b9b0e1b242eabdf858086967"}
+      },
+      "1080p_3s": {
+        "name": "1080p · 3 s",
+        "felder": {"resolution": "1080p", "duration": 3},
+        "preis_art": "fest",
+        "preis_credits": 127.5,
+        "preis_stand": "2026-11-29",
+        "geprueft": {"datum": "2026-11-29", "task_id": "6d6bbba79fd6c370168a91c3c8efd028"}
+      }
+    }
+  },
+  {
+    "id": "seedance-2-5",
+    "revision": 1,
+    "name": "Seedance 2.5",
+    "arten": {"video_text": "bytedance/seedance-2-5", "video_bild": "bytedance/seedance-2-5"},
+    "buchung_ab": "abschluss",
+    "frist_sekunden": 2400,
+    "prompt_feld": "prompt",
+    "format_feld": "aspect_ratio",
+    "format_mit_startbild": "adaptive",
+    "formate": {
+      "breit": "16:9", "hoch": "9:16", "quadrat": "1:1",
+      "quer169": "16:9", "video169": "16:9", "hoch916": "9:16", "video916": "9:16"
+    },
+    "startbild_feld": "first_frame_url",
+    "endbild_feld": "last_frame_url",
+    "max_vorlagen": 2,
+    "anzahl_max": 1,
+    "feste_felder": {},
+    "stufen": {
+      "720p_5s_ton": {
+        "name": "720p · 5 s · mit Ton",
+        "felder": {"resolution": "720p", "duration": 5, "generate_audio": true},
+        "preis_art": "fest",
+        "preis_credits": 315.0,
+        "preis_stand": "2026-11-29",
+        "geprueft": {"datum": "2026-11-29", "task_id": "aef75e26a2b6fde3ebf3f71b382589aa"}
+      }
+    }
   }
 ]

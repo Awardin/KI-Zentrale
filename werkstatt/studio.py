@@ -13,6 +13,7 @@
 - Stelle verbessern: nur die markierte Stelle wird neu gerechnet (Ausschnitt, Latent-Maske) und weich ins
   Original gesetzt; alles außerhalb bleibt Pixel für Pixel gleich. Das Original wird nie verändert.
 """
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import math
@@ -1521,60 +1522,6 @@ def commit_frei_mib():
     return status.ullAvailPageFile // (1024 * 1024)
 
 
-def _mp4_boxen(f, von, bis):
-    """Boxen zwischen von und bis: [(Typ, Inhaltsbeginn, Inhaltsende)]."""
-    out, pos = [], von
-    while pos + 8 <= bis:
-        f.seek(pos)
-        kopf = f.read(16)
-        if len(kopf) < 8:
-            break
-        groesse, typ = struct.unpack_from('>I4s', kopf, 0)
-        laenge_kopf = 8
-        if groesse == 1:
-            if len(kopf) < 16:
-                break
-            groesse, laenge_kopf = struct.unpack_from('>Q', kopf, 8)[0], 16
-        elif groesse == 0:
-            groesse = bis - pos
-        if groesse < laenge_kopf or pos + groesse > bis:
-            raise ValueError('beschädigte MP4-Struktur')
-        out.append((typ, pos + laenge_kopf, pos + groesse))
-        pos += groesse
-    return out
-
-
-def _mp4_kind(f, box, *pfad):
-    """Erste Unterbox entlang des Pfads (Typen als bytes) oder None."""
-    for typ in pfad:
-        box = next((b for b in _mp4_boxen(f, box[1], box[2]) if b[0] == typ), None)
-        if box is None:
-            return None
-    return box
-
-
-def _mp4_lesen(f, box, groesse=None):
-    f.seek(box[1])
-    return f.read(groesse if groesse is not None else box[2] - box[1])
-
-
-def _mp4_elst(f, trak):
-    """Einträge der Edit-List: [(Abschnittsdauer, Medienzeit)] oder [] ohne Edit-List."""
-    elst = _mp4_kind(f, trak, b'edts', b'elst')
-    if elst is None:
-        return []
-    d = _mp4_lesen(f, elst)
-    version, anzahl = d[0], struct.unpack_from('>I', d, 4)[0]
-    out = []
-    for i in range(anzahl):
-        if version == 1:
-            dauer, zeit = struct.unpack_from('>Qq', d, 8 + 20 * i)
-        else:
-            dauer, zeit = struct.unpack_from('>Ii', d, 8 + 12 * i)
-        out.append((dauer, zeit))
-    return out
-
-
 def mp4_info(pfad, fps=24):
     """Maße einer MP4-Datei aus dem Studio – bewusst enger Umfang (Stufe 3m), sonst ValueError mit Grund.
 
@@ -1584,48 +1531,50 @@ def mp4_info(pfad, fps=24):
     das Bild bis auf ein Ton-Latent von H3 (25 ms; H3 rundet die Tonlänge, bei 13- und 15-s-Videos fehlen 8,3 ms)
     abdeckt – weiter_graph füllt den Rest exakt mit Stille auf. -> {'breite', 'hoehe', 'bilder', 'fps', 'tonrate',
     'tonkanaele', 'tondauer', 'bilddauer'}."""
-    with open(pfad, 'rb') as f:
-        f.seek(0, os.SEEK_END)
-        ende = f.tell()
-        moov = next((b for b in _mp4_boxen(f, 0, ende) if b[0] == b'moov'), None)
+    with (open(pfad, 'rb') if isinstance(pfad, (str, bytes, os.PathLike)) else cloud.nullcontext(pfad)) as f:
+        boxen = cloud._VideoBoxen(f)
+        moov = boxen.kind(None, b'moov')
         if moov is None:
             raise ValueError('keine MP4-Datei (moov fehlt)')
+        if boxen.fragmentiert(moov):
+            raise ValueError('fragmentierte MP4-Datei')
+        mvhd = boxen.kind(moov, b'mvhd')
+        film_zeitmass = boxen.zeitmass(mvhd)[0] if mvhd else 0
         spuren = {}
-        for trak in (b for b in _mp4_boxen(f, moov[1], moov[2]) if b[0] == b'trak'):
-            hdlr, mdhd = _mp4_kind(f, trak, b'mdia', b'hdlr'), _mp4_kind(f, trak, b'mdia', b'mdhd')
+        for trak in (b for b in boxen.kinder(moov) if b[0] == b'trak'):
+            hdlr, mdhd = boxen.kind(trak, b'mdia', b'hdlr'), boxen.kind(trak, b'mdia', b'mdhd')
             if hdlr is None or mdhd is None:
                 continue
-            art = _mp4_lesen(f, hdlr, 12)[8:12]
+            art = boxen.lesen(hdlr, 4, 8)
             if art not in (b'vide', b'soun'):
                 continue
             if art in spuren:
                 raise ValueError('mehr als eine Bild- oder Tonspur')
-            m = _mp4_lesen(f, mdhd, 32)
-            zeitmass, dauer = struct.unpack_from('>IQ', m, 20) if m[0] == 1 else struct.unpack_from('>II', m, 12)
+            zeitmass, dauer = boxen.zeitmass(mdhd)
             if not zeitmass:
                 raise ValueError('Zeitmaß fehlt')
-            stts = _mp4_kind(f, trak, b'mdia', b'minf', b'stbl', b'stts')
+            stbl = boxen.kind(trak, b'mdia', b'minf', b'stbl')
+            stts = boxen.kind(stbl, b'stts') if stbl else None
             if stts is None:
                 raise ValueError('Zeittabelle fehlt')
-            d = _mp4_lesen(f, stts)
-            eintraege = [struct.unpack_from('>II', d, 8 + 8 * i) for i in range(struct.unpack_from('>I', d, 4)[0])]
-            spuren[art] = {'trak': trak, 'zeitmass': zeitmass, 'dauer': dauer, 'stts': eintraege,
-                           'elst': _mp4_elst(f, trak)}
+            spuren[art] = {'trak': trak, 'stbl': stbl, 'zeitmass': zeitmass, 'dauer': dauer,
+                           'stts': boxen.stts(stts), 'elst': boxen.elst(trak)}
         if b'vide' not in spuren:
             raise ValueError('keine Bildspur')
         if b'soun' not in spuren:
             raise ValueError('keine Tonspur')
         bild, ton = spuren[b'vide'], spuren[b'soun']
-        tkhd = _mp4_kind(f, bild['trak'], b'tkhd')
-        if tkhd is None:
-            raise ValueError('Spurkopf fehlt')
-        t = _mp4_lesen(f, tkhd)
-        breite, hoehe = (x >> 16 for x in struct.unpack_from('>II', t, len(t) - 8))
-        stsd = _mp4_kind(f, ton['trak'], b'mdia', b'minf', b'stbl', b'stsd')
-        s = _mp4_lesen(f, stsd, 34) if stsd else b''
-        kanaele = struct.unpack_from('>H', s, 32)[0] if len(s) >= 34 else 2  # Tonbeschreibung: channelcount
+        if not ton['stts'] or not ton['dauer']:
+            raise ValueError('Tonspur ohne Samples')
+        breite, hoehe, anamorph, drehung = boxen.masse_und_anamorph(bild['trak'], bild['stbl'])
+        if anamorph:
+            raise ValueError('anamorphes Video (Pixel-Seitenverhältnis ungleich 1:1)')
+        if drehung:
+            raise ValueError('gedrehtes Video (Drehmatrix)')
+        stsd = boxen.kind(ton['stbl'], b'stsd')
+        kanaele = struct.unpack('>H', boxen.lesen(stsd, 2, 32))[0] if stsd and stsd[2] - stsd[1] >= 34 else 2
     for name, spur in (('Bild', bild), ('Ton', ton)):
-        if len(spur['elst']) > 1 or any(zeit < 0 for _, zeit in spur['elst']):
+        if len(spur['elst']) > 1 or any(zeit < 0 or rate != 65536 for _, zeit, rate in spur['elst']):
             raise ValueError(f'{name}spur mit mehreren Abschnitten oder Startverzögerung (Edit-List)')
     nenn = bild['zeitmass'] / fps
     anzahl, summe, abweichung = 0, 0, 0.0
@@ -1642,6 +1591,13 @@ def mp4_info(pfad, fps=24):
     vorlauf = ton['elst'][0][1] if ton['elst'] else 0
     tondauer = (ton['dauer'] - vorlauf) / ton['zeitmass']
     bilddauer = anzahl / fps
+    if film_zeitmass and bild['elst']:
+        seg_dauer, start, _ = bild['elst'][0]
+        if seg_dauer and (abs(seg_dauer / film_zeitmass - bilddauer) > 0.5 / fps
+                          or start / bild['zeitmass'] > 0.25):
+            raise ValueError('Bildspur durch Edit-List beschnitten')
+    if film_zeitmass and ton['elst'] and ton['elst'][0][0]:
+        tondauer = min(tondauer, ton['elst'][0][0] / film_zeitmass)
     if tondauer < bilddauer - 0.025:
         raise ValueError(f'Ton ({tondauer:.3f} s) deckt das Bild ({bilddauer:.3f} s) nicht ganz ab')
     return {'breite': breite, 'hoehe': hoehe, 'bilder': anzahl, 'fps': round(anzahl / (summe / bild['zeitmass']), 3),
@@ -1651,29 +1607,9 @@ def mp4_info(pfad, fps=24):
 
 
 def video_masse(pfad):
-    """Breite, Höhe und Bildzahl eines Videos (MP4/MOV) nur aus der Bildspur – nachsichtiger als mp4_info, auch ohne
-    Tonspur (etwa eine Zeitlupe). -> {'breite', 'hoehe', 'bilder'} oder ValueError."""
-    with open(pfad, 'rb') as f:
-        f.seek(0, os.SEEK_END)
-        ende = f.tell()
-        moov = next((b for b in _mp4_boxen(f, 0, ende) if b[0] == b'moov'), None)
-        if moov is None:
-            raise ValueError('keine MP4-Datei (moov fehlt)')
-        for trak in (b for b in _mp4_boxen(f, moov[1], moov[2]) if b[0] == b'trak'):
-            hdlr = _mp4_kind(f, trak, b'mdia', b'hdlr')
-            if hdlr is None or _mp4_lesen(f, hdlr, 12)[8:12] != b'vide':
-                continue
-            tkhd, stts = _mp4_kind(f, trak, b'tkhd'), _mp4_kind(f, trak, b'mdia', b'minf', b'stbl', b'stts')
-            if tkhd is None or stts is None:
-                raise ValueError('Spurkopf oder Zeittabelle fehlt')
-            t = _mp4_lesen(f, tkhd)
-            breite, hoehe = (x >> 16 for x in struct.unpack_from('>II', t, len(t) - 8))
-            d = _mp4_lesen(f, stts)
-            bilder = sum(struct.unpack_from('>I', d, 8 + 8 * i)[0] for i in range(struct.unpack_from('>I', d, 4)[0]))
-            if not bilder:
-                raise ValueError('keine Bilder')
-            return {'breite': breite, 'hoehe': hoehe, 'bilder': bilder}
-    raise ValueError('keine Bildspur')
+    """Breite, Höhe und Gesamtbildzahl eines MP4/MOV, auch ohne Ton und mit Fragmenten."""
+    info = cloud.video_datei_info(pfad)
+    return dict(breite=info['breite'], hoehe=info['hoehe'], bilder=info['laenge_bilder'])
 
 # ---------------------------------------------------------------- Metadaten in Dateien
 
@@ -1731,7 +1667,7 @@ def png_masse(pfad):
 def bild_masse(pfad):
     """(Breite, Höhe) einer PNG-, JPEG- oder WebP-Datei aus dem Dateikopf, sonst (None, None)."""
     try:
-        with open(pfad, 'rb') as f:
+        with (open(pfad, 'rb') if isinstance(pfad, (str, bytes, os.PathLike)) else cloud.nullcontext(pfad)) as f:
             kopf = f.read(32)
             if kopf[:8] == b'\x89PNG\r\n\x1a\n' and kopf[12:16] == b'IHDR':
                 return struct.unpack('>II', kopf[16:24])
@@ -2266,6 +2202,7 @@ class Studio:
         self.s = cfg['studio']
         self.wurzel = os.path.normpath(self.s['ordner'])
         os.makedirs(self.wurzel, exist_ok=True)
+        self.reale_wurzel = os.path.realpath(os.path.abspath(self.wurzel))
         c = next(e for e in zentrale_cfg['eintraege'] if e['art'] == 'comfy')
         self.comfy_ordner = c.get('comfy_ordner') or ''
         self.comfy_name = c['name']
@@ -2959,29 +2896,80 @@ class Studio:
         info.update(format=FORMAT, datei=name, anbieter='lokal', kosten_usd=None)
         return info
 
+    def _cloud_video_info(self, pfad, datei, info):
+        folgen = dict.fromkeys(('weiter', 'weiter_ausgang', 'referenz_clip', 'hochrechnen', 'gesicht',
+                                'zeitlupe_15', 'zeitlupe_2', 'freistellen'), False)
+        info['lokal_folge'] = folgen
+        ton_gespeichert = info.get('hat_ton')
+        eigenschaften = ('breite', 'hoehe', 'laenge_bilder', 'fps', 'dauer_s', 'hat_ton')
+        for feld in eigenschaften:
+            info.pop(feld, None)
+        fps = int(self.s['video']['fps'])
+        try:
+            v_info = cloud.video_datei_info(datei)
+        except (OSError, ValueError, struct.error):
+            return info
+        if ton_gespeichert is False:
+            v_info['hat_ton'] = False
+        info.update(v_info)
+        folgen.update(freistellen=True, referenz_clip=True,
+                      zeitlupe_15=zeitlupe_laenge(v_info['laenge_bilder'], 1.5) <= WEITER_MAX_GESAMT,
+                      zeitlupe_2=zeitlupe_laenge(v_info['laenge_bilder'], 2) <= WEITER_MAX_GESAMT)
+        if not info['hat_ton']:
+            return info
+        try:
+            h3_media = mp4_info(datei, fps)
+        except (OSError, ValueError, struct.error):
+            return info
+        breite, hoehe, bilder = (h3_media[k] for k in ('breite', 'hoehe', 'bilder'))
+        weiter = pfad.lower().endswith('.mp4') and breite % 32 == hoehe % 32 == 0
+        folgen.update(weiter=weiter, weiter_ausgang=weiter and bilder >= WEITER_FENSTER)
+        hr_cfg = self.s['video'].get('hochrechnen') or {}
+        if (5 <= bilder <= int(hr_cfg.get('max_bilder', 124)) and (bilder - 5) % 17 == 0
+                and h3_media['tondauer'] <= bilder / fps + 1):
+            try:
+                ziel_b, ziel_h = hochrechnen_masse(breite, hoehe, int(hr_cfg.get('ziel_pixel', 2088960)))
+                folgen['hochrechnen'] = ziel_b > breite and ziel_h > hoehe
+            except ValueError:
+                pass
+        return info
+
+    def _cloud_begleitdaten(self, pfad):
+        try:
+            with cloud.sichere_studiomediendatei(self.wurzel, pfad, reale_wurzel=self.reale_wurzel) as datei:
+                if datei is not None:
+                    grenze = 128 * 1024
+                    inhalt = datei.read(grenze + 1)
+                    if len(inhalt) <= grenze:
+                        info = json.loads(inhalt)
+                        if isinstance(info, dict) and info.get('anbieter') == 'kie.ai':
+                            return info
+        except (OSError, cloud.CloudFehler, ValueError, RecursionError):
+            pass
+        return None
+
     def _info(self, pfad, stat, jobs, *, nur_lesen=False):
         """Begleitdaten lesen oder erschließen, auf Wunsch ohne Begleitdatei zu schreiben."""
         begleit = pfad + '.json'
         if cloud.ist_cloud_datei(pfad):
             c = getattr(self, 'cloud', None)
-            if c:
-                try:
-                    c._datei_pfad(pfad)
-                except (OSError, cloud.CloudFehler):
-                    return None
-            info = c.info(pfad) if c else None
-            if info is not None:
-                if not os.path.splitext(pfad)[1].lower() in VIDEO_ENDUNGEN:
-                    info['breite'], info['hoehe'] = bild_masse(pfad)
-                return info
-            # Auch bei fehlendem Bestand keinen lokalen Datensatz für einen Cloud-Dateinamen erzeugen.
+            video = os.path.splitext(pfad)[1].lower() in VIDEO_ENDUNGEN
             try:
-                meta = self._lesen(c._datei_pfad(begleit) if c else begleit)
-            except (OSError, cloud.CloudFehler, RecursionError):
+                with cloud.sichere_studiomediendatei(self.wurzel, pfad, reale_wurzel=self.reale_wurzel) as datei:
+                    if datei is None:
+                        return None
+                    info = c.info(pfad) if c else None
+                    if info is None:
+                        info = self._cloud_begleitdaten(begleit)
+                    if info is None:
+                        info = dict(format=FORMAT, datei=os.path.basename(pfad), herkunft='studio', anbieter='kie.ai',
+                                    art='video_text' if video else 'bild', prompt='', modell=None)
+                    if video:
+                        return self._cloud_video_info(pfad, datei, info)
+                    info['breite'], info['hoehe'] = bild_masse(datei)
+                    return info
+            except (OSError, cloud.CloudFehler):
                 return None
-            if isinstance(meta, dict) and meta.get('anbieter') == 'kie.ai':
-                return meta
-            return None
         try:
             bst = os.stat(begleit)
         except OSError:
@@ -3033,10 +3021,19 @@ class Studio:
                 except OSError:
                     continue
                 for e in dateien:
-                    st = e.stat()
-                    if jobs is None and not os.path.exists(e.path + '.json'):
-                        jobs = self._jobs_2wild()
-                    info = self._info(e.path, st, jobs or {})
+                    ist_cloud = cloud.ist_cloud_datei(e.name)
+                    if ist_cloud:
+                        info = self._info(e.path, None, {})
+                        if info is None:
+                            continue
+                    try:
+                        st = e.stat()
+                    except OSError:
+                        continue
+                    if not ist_cloud:
+                        if jobs is None and not os.path.exists(e.path + '.json'):
+                            jobs = self._jobs_2wild()
+                        info = self._info(e.path, st, jobs or {})
                     if isinstance(info, dict) and 'maske' in info:
                         # Die Markierung holt die Oberfläche nur bei Bedarf (Aktion „maske“).
                         info = dict({k: w for k, w in info.items() if k != 'maske'}, hat_maske=True)
@@ -3052,18 +3049,54 @@ class Studio:
         """Absoluter Pfad einer Mediendatei der Bibliothek (für die Anzeige) oder einer 3D-Datei daneben, sonst None."""
         pfad = absolut(rel, self.wurzel)
         name = os.path.basename(pfad) if pfad else ''
-        if cloud.ist_cloud_datei(name) and getattr(self, 'cloud', None):
+        if cloud.ist_cloud_datei(name):
             try:
-                self.cloud._datei_pfad(pfad)
+                with cloud.sichere_studiomediendatei(self.wurzel, pfad, reale_wurzel=self.reale_wurzel) as datei:
+                    if datei is None:
+                        return None
+                    real = datei.finaler_pfad()
+                    return None if self._gesicht_intern(pfad) or self._gesicht_intern(real) else real
             except (OSError, cloud.CloudFehler):
                 return None
         return pfad if pfad and (ist_medium(name) or ist_3d(name)) and os.path.isfile(pfad) \
             and not self._gesicht_intern(pfad) else None
 
+    @contextmanager
+    def datei_oeffnen(self, rel):
+        """Geöffnete Mediendatei mit Dateiname und Größe für die HTTP-Auslieferung."""
+        pfad = absolut(rel, self.wurzel)
+        name = os.path.basename(pfad) if pfad else ''
+        if not (ist_medium(name) or ist_3d(name)):
+            yield None
+            return
+        with ExitStack() as offen:
+            ergebnis = None
+            try:
+                if cloud.ist_cloud_datei(name):
+                    datei = offen.enter_context(cloud.sichere_studiomediendatei(
+                        self.wurzel, pfad, reale_wurzel=self.reale_wurzel, shell=True))
+                    if datei is not None:
+                        real = datei.finaler_pfad()
+                        if not self._gesicht_intern(real):
+                            groesse = datei.seek(0, os.SEEK_END)
+                            datei.seek(0)
+                            ergebnis = (datei, real, groesse)
+                else:
+                    datei = offen.enter_context(open(pfad, 'rb'))
+                    info = os.fstat(datei.fileno())
+                    if stat.S_ISREG(info.st_mode) and not self._gesicht_intern(pfad):
+                        ergebnis = (datei, pfad, info.st_size)
+            except (OSError, ValueError, cloud.CloudFehler):
+                pass
+            yield ergebnis
+
     def _gesicht_intern(self, pfad):
         basis = os.path.join(self.wurzel, GESICHT_ORDNER)
+        reale_basis = os.path.join(self.reale_wurzel, GESICHT_ORDNER)
+        real = os.path.realpath(pfad)
         return (quellen.liegt_in(os.path.abspath(pfad), os.path.abspath(basis)) or
-                quellen.liegt_in(os.path.realpath(pfad), os.path.realpath(basis)))
+                quellen.liegt_in(real, reale_basis) or quellen.liegt_in(real, os.path.realpath(reale_basis)) or
+                quellen.liegt_in(real, os.path.realpath(basis)))
 
     @staticmethod
     def _begleiter(pfad):
@@ -3295,8 +3328,10 @@ class Studio:
                     and schritte == int((s['video'].get('dmad') or {}).get('schritte', 4)):
                 felder['dmad'] = True
         if art == 'video_referenz':
+            clip = next((v for v in vorlagen if v['rolle'] == 'clip'), None)
+            ton_behalten = d.get('ton_behalten') is not False and (clip is None or self._referenzclip_hat_ton(clip))
             felder.update(referenz_genau='max' if d.get('referenz_genau') == 'max' else 'match',
-                          ton_behalten=d.get('ton_behalten') is not False)
+                          ton_behalten=ton_behalten)
             felder.update(self._tauschen(d, vorlagen))
             # Nur neue Aufträge (Feld acc8), damit „Nochmal“ älterer Videos gleich bleibt – wie INT8 bei Bildern.
             if d.get('acc8') is True and schritte == int((s['video'].get('acc8') or {}).get('schritte', 8)) \
@@ -3851,6 +3886,20 @@ class Studio:
             raise ValueError('Für „Person tauschen“ braucht es genau einen Clip (das Video, in dem getauscht wird) und ein '
                              'Bild der neuen Person.')
         return {'tauschen': True}
+
+    def _referenzclip_hat_ton(self, clip):
+        pfad = self.datei(clip['pfad']) if clip['art'] == 'bibliothek' else clip['pfad']
+        if pfad and pfad.lower().endswith(('.mp4', '.mov')):
+            try:
+                if clip['art'] == 'bibliothek' and cloud.ist_cloud_datei(pfad):
+                    info = self._info(pfad, None, {})
+                    if info is not None and 'hat_ton' in info:
+                        return bool(info['hat_ton'])
+                else:
+                    return cloud.video_datei_info(pfad)['hat_ton']
+            except (OSError, cloud.CloudFehler, ValueError, struct.error):
+                pass
+        return True
 
     def _ref_bilder(self, vorlagen):
         """Bilder aller Referenz-Clips (für die Zeitschätzung); unlesbare Clips zählen nicht."""

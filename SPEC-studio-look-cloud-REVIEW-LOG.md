@@ -416,3 +416,28 @@ Alle fünf Ein-Zeilen-Fixes wörtlich in `SPEC-studio-cloud.md` übernommen (C4 
 ### Schlussurteil Runde 4 (`01a231d9-65e4-7ec3-8b75-57a25ddbef54`)
 > Beide P1-Befunde aus Runde 3 sind geschlossen. Im aktuellen Diff gegen `main` (`b66709c`) habe ich keinen offenen P0- oder P1-Befund gefunden. [...]
 > `VERDICT: APPROVED`
+
+
+---
+
+## Implementierung & Adversarial Diff-Review Cloud-Scheibe S4 (01.–02.12.2026)
+
+- **Builder:** Codex Sol (`gpt-6.2-sol`, `xhigh`, `workspace-write`, Thread `01a23279-717c-7271-a47e-88d1b9e8acd1`) in `C:\Worktrees\ki-zentrale-cloud-s4` + Schlussfeinschliff durch Head-KI (Gemini) sowie Skill-CLI-Erweiterung (`--video`, `--start`, `--ende` in `C:\Workstation\Skills\aktiv\bild-video-studio\scripts\studio.py` und Querverweis in `C:\Workstation\Skills\aktiv\video-regie\references\api-anbieter.md`).
+- **Diff-Reviewer:** Codex Astra (`gpt-6.2-astra`, `xhigh`, `read-only`, Thread `01a23290-b5f0-7081-ae62-f8470b82f28d`).
+
+### Geschlossene Befunde aus dem Diff-Review
+1. **Sample-, Chunk- und Fragment-Integrität (`_VideoBoxen`):** Klassische MP4/MOV-Spuren prüfen `stsz`/`stz2`, `stsc` und `stco`/`co64` lückenlos gegen Top-Level-`mdat`-Grenzen; fragmentierte MP4s (`mvex`/`trex`, `moof`/`mfhd`/`traf`/`tfhd`/`tfdt`/`trun`) prüfen Sequenz- und Zeitstempelkontinuität über alle Fragmente und summieren Gesamt-Samples. `mp4_info` sperrt fragmentierte, anamorphe (`pasp` / abweichende `tkhd`-Anzeige), per `elst` beschnittene und per `tkhd`-Matrix gedrehte Quellen für lokale H3-Folgeaktionen.
+2. **Echte, speicherbegrenzte Dekodier- und Stufenprüfung vor `_planen` (`_video_download_pruefen`, `_video_dekodieren`):**
+   - Vor jeder Dateiplanung laufen `ffprobe` (framegenaue Prüfung konstanter nativer Maße und quadratischer Pixel bis zum letzten Bild) sowie `ffmpeg` (getrennte Video- und Audio-Prüfläufe über die automatische Standardwiedergabe mit `-xerror` und `-max_pixels`) innerhalb eines Windows-Job-Objects (`JOB_OBJECT_LIMIT_PROCESS_MEMORY = 512 MiB` + `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, `CREATE_SUSPENDED`, Zeitlimit 25 s).
+   - Aktive, mit Bildern belegte Dauer (ohne leeren `elst`-Vorlauf `t = -1`), formatbezogene Auflösungsunter-/obergrenzen (`720p` / `1080p`), Seitenverhältnis (fest `16:9`/`9:16`/`1:1` bzw. bei Seedance `adaptive` gegen die im Angebotssnapshot festgehaltenen Startbildmaße), orientierte Wiedergabemaße bei `90°`/`270°`-Drehmatrix sowie tatsächlich dekodierte PCM-Audiosamples werden vor `_planen` erzwungen; jede Abweichung hält den Auftrag in `abholen`.
+3. **Einheitliche Spurauswahl & persistente Ton-/Folgeaktions-Metadaten:**
+   - Containeranalyse, Decoder und Bibliothek wählen bei Mehrspur-Dateien nach derselben Standardspur-Rangfolge (`Track_enabled`, Fläche bzw. Kanäle, erste Spur `-typ_index`).
+   - Ein Decoderbefund `hat_ton=False` in der signierten Begleitdatei bleibt beim erneuten Bibliothekslesen erhalten; geeignete `.mov`-Dateien schalten H3-Hochrechnen frei; stumme Referenz-Clips klemmen `ton_behalten` in Backend und Oberfläche automatisch auf `False`.
+   - Fehlende Metadaten (`info: null`) bei `Video-c_…`/`Bild-c_…` werden im Backend und über `istCloudEintrag` im Frontend fail-closed ohne lokale Folgeknöpfe oder `gesicht_pruefen` behandelt.
+4. **Durchgängiger Windows-Handle- und Journalpfad-Schutz:**
+   - `Studio` bindet `reale_wurzel` beim Start fest; `sichere_studiomediendatei` schützt Cloud-Dateien auch bei `self.cloud is None`; `/studio/datei` (`Studio.datei_oeffnen` + `Anfrage._datei_senden`) ermittelt Größe, `Range` (`200`/`206`/`416`) und Stream über dasselbe offene `_CloudDatei`-Handle ohne erneutes `open(pfad)`.
+   - `Cloud._datei_suchen`, `info`, `datei_aktion` und `_rel` lösen interne Projekt-Junctions (`Studio\Alias -> Studio\Clips`) sowie Junction-/laufwerksübergreifende Studio-Wurzeln (`C:\Studio -> E:\Medien`) stabil über den logischen Journalpfad und kanonische Medienprüfung auf.
+
+### Schlussurteil (`01a23290-b5f0-7081-ae62-f8470b82f28d`)
+> Der letzte P1-Befund ist geschlossen. Die Downloadprüfung akzeptierte die Seedance-Gegenprobe mit 120 Bildern bei 24 fps und 5,45 s AAC-Ton. Der getrennte Videolauf meldete exakt `5,000 s`. Alle vier Negativproben wurden weiterhin vor `_planen` abgewiesen. [...]
+> `VERDICT: APPROVED`

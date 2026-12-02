@@ -103,13 +103,13 @@ Die Tasten `1`–`5` löschen mit einem optionalen Grund: Hände, Gesicht, Schri
 Das Studio speichert den Grund nach erfolgreichem Löschen mit relativer Datei, UTC-Zeit und kompakten
 Modelldaten in `werkstatt\daten\studio_ausschuss.jsonl`.
 
-### Bilder über Cloud (kie.ai)
+### Bilder und Videos über Cloud (kie.ai)
 
 Unter **Cloud (kie.ai)** zuerst den Bestand einrichten und Cloud einschalten. Die Werkstatt zeigt an, ob sie den
 Schlüssel lesen kann. Dort lassen sich Guthaben, Verbrauch, Reservierungen und die Grenzen je Auftrag und Monat
 prüfen. Die Grenzen sind Schätzgrenzen. Das Guthaben bei kie.ai ist die harte Obergrenze.
 
-Ein neues Formular startet mit **Lokal (Qwen-Image 2.1)**. Unter **Rechnen mit** stehen für **Neues Bild** Nano Banana Pro,
+Ein neues Bildformular startet mit **Lokal (Qwen-Image 2.1)**. Unter **Rechnen mit** stehen für **Neues Bild** Nano Banana Pro,
 Nano Banana 2.1, GPT Image 2.6 und Seedream 5.5 zur Wahl. Die ersten drei stehen auch für **Bearbeiten** zur Verfügung.
 Für **Bearbeiten** bis zu acht PNGs aus der Studio-Bibliothek über **Als Vorlage** übernehmen und das Ausgabeformat wählen.
 Vorlagen werden zu kie.ai hochgeladen und dort einige Tage gespeichert. Keine Patientenbilder. Fotos vorher im Studio
@@ -121,13 +121,47 @@ Schätzung für alle Bilder, die Reservierung und bei Bearbeitungen die gewählt
 bzw. der Reservierung bestellt. Ein Angebot verfällt nach zehn Minuten oder bei einer Formularänderung. Jedes Bild hat
 seinen eigenen Auftrag, seine eigene Buchung und seine eigene Ergebnisdatei.
 
-**Neue Variation** und **Identisch wiederholen** holen ein neues Angebot für ein Bild. **Mit Änderungen** übernimmt die
+Beim Wechsel zu **Video** steht zuerst **Lokal (MiniMax-H3)** zur Wahl. Cloud liefert ein Video je Bestellung.
+Für **Aus Bild** ein PNG aus der Bibliothek über **Zu Video** wählen. Über **Als Endbild** lässt sich ein zweites PNG
+hinzufügen. Gesprochenen Text bei beiden Cloud-Modellen in normale Anführungszeichen setzen.
+
+| Modell | Videoart | Geprüfte Stufe | Credits | Buchung |
+|---|---|---|---:|---|
+| Kling 4.0 | Aus Bild | 1080p · 3 s | 127,5 | Bei Annahme. Abbrechen erstattet nichts. |
+| Kling 4.0 | Aus Bild | 1080p · 5 s | 212,5 | Bei Annahme. Abbrechen erstattet nichts. |
+| Seedance 2.5 | Aus Text oder Bild | 720p · 5 s · mit Ton | 315 | Bei Abschluss. Bis dahin reserviert. |
+
+Seedance übernimmt mit Startbild automatisch dessen Seitenverhältnis (`adaptive`). Bei **Aus Text** gilt das gewählte
+Format. Für eine Videobestellung muss die Grenze je Auftrag mindestens den Credits der Stufe entsprechen
+(Standard 100). Das Studio fragt alle 10 Sekunden ab, bis zu 40 Minuten lang.
+
+**Neue Variation** und **Identisch wiederholen** holen ein neues Angebot. **Mit Änderungen** übernimmt die
 Einstellungen und Vorlagen ins Formular. Fehlende Vorlagen werden vor dem Angebot gemeldet. Eine Cloud-Wiederholung
-kann ein anderes Bild ergeben.
+kann ein anderes Bild oder Video ergeben.
 
 Die Cloud-Auftragsleiste zeigt den Versand und die Abrechnung. **Stand abfragen** und **Datei laden** holen einen
 bestehenden Auftrag nach. Bei unklarem Versand bleibt die Reservierung erhalten. Eine Preisabweichung sperrt weitere
 Bestellungen für das Modell und hält wartende Aufträge an.
+
+Vor der Veröffentlichung prüft die Werkstatt die Samplebereiche, die Reihenfolge und Zeitstempel der Fragmente,
+die Standard-Wiedergabespuren (`Track_enabled`) sowie codierte und orientierte Bildmaße (inkl. MP4-Drehmatrix),
+Seitenverhältnis (auch gegen das Startbild bei `adaptive`), Laufzeit und wiedergegebenen PCM-Ton gegen die gebuchte
+Stufe. FFmpeg dekodiert dieselben Wiedergabespuren zur Kontrolle unter einem zur Stufe passenden Pixel-Limit
+(`-max_pixels`) und einem harten Windows-Job-Speicherlimit (512 MiB, Zeitlimit 25 Sekunden). Bei fehlendem FFmpeg im
+PATH oder einer fehlgeschlagenen Prüfung bleibt der Auftrag unter **Datei abholbereit**. Die Bibliothek zeigt die
+orientierten Wiedergabemaße, präsentierte Bildzahl, Dauer, Bildrate und Tonspur (ein Decoderbefund `ohne Ton` bleibt
+erhalten). In der Großansicht erscheinen lokale Aktionen je nach Eignung des Clips und nach verfügbaren Werkzeugen.
+
+- **Person freistellen** geht bei lesbaren MP4/MOV. Bei **Zeitlupe** darf das Ergebnis je nach Faktor höchstens
+  1.440 Bilder haben.
+- **Als Referenz-Clip** geht bei lesbaren MP4/MOV. Bei einem stummen ersten Clip schaltet das Studio die Tonübernahme aus.
+- **Weiterführen** verlangt eine unfragmentierte, quadratpixelige (nicht-anamorphe) MP4 im 24-fps-Raster, codierte Maße
+  im 32er-Raster, genau eine vollständige Bildspur und genau eine Tonspur bis mindestens 25 ms vor dem Bildende.
+  **Verlängern**, **Schleife schließen** und der erste Clip beim **Verbinden** brauchen mindestens 39 Bilder. **Davor
+  setzen** und **Als Clip danach** brauchen ein Bild.
+- **Hochrechnen 1080p** akzeptiert unfragmentierte, quadratpixelige MP4 und MOV im 24-fps-Raster mit H3-kompatibler
+  Tonspur, 5–124 Bildern im Raster `17k + 5`, vollständiger Bildspur, größerem Zielformat und höchstens einer Sekunde
+  Ton nach Bildende. **Gesicht verbessern** bleibt lokalen Studio-Videos vorbehalten.
 
 ### Bearbeiten im Detail
 

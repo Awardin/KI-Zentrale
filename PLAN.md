@@ -5081,6 +5081,54 @@ Starttermin, keine Zahlen und keine Heilaussagen. Am Studio wurde dafür nichts 
   Testprozess das Anlegen eines Datei-Symlinks. Der Austausch eines Projektordners gegen eine echte Junction beim
   Öffnen des Handles und die Ablehnung eines simulierten Reparse-Attributs wurden geprüft.
 
+## Studio-Cloud S4 gebaut (01.12.2026)
+
+- Kling 4.0 Keyframe nimmt ein PNG-Startbild und optional ein PNG-Endbild. Die geprüften 1080p-Stufen kosten
+  127,5 Credits für 3 s und 212,5 für 5 s. Das Angebot weist auf die sofortige Buchung bei Annahme durch kie.ai hin.
+  Seedance 2.5 liefert 720p · 5 s · mit Ton für 315 Credits und bucht bei Abschluss. Mit Startbild folgt das
+  Seitenverhältnis der Vorlage (`adaptive`), bei Text gilt das gewählte Format. Pro Bestellung gibt es ein Video.
+  Das Abfrageintervall beträgt 10 s, die Frist 40 min. SQLite verwendet Schema 1.
+- Das Studio prüft MP4/MOV vor der Veröffentlichung und speichert Maße, Bildzahl, Bildrate, Dauer und Ton. Fehlerhafte
+  Downloads bleiben abholbereit. Die Bibliothek prüft die Datei erneut und schaltet lokale Folgeaktionen gemäß
+  Medienformat, H3-Ton- und Bildraster, Clip-Länge und Zielgröße frei. Start- und Endbild bleiben im Angebot, in der
+  Begleitdatei und beim Wiederholen ihren Rollen zugeordnet.
+- Worktree-Prüfung mit lokalen Nachbauten und synthetischen MP4/MOV-Dateien. Die zehn gezielten S4-Tests und
+  insgesamt 108 von 109 Cloud-Tests liefen erfolgreich (ein Übersprung). Werkstatt 681 Tests (14 übersprungen),
+  Zentrale 223 Tests, JavaScript-Syntaxcheck und `git diff --check` erfolgreich. Die Prüfung vorhandener
+  Studiovideos wurde im isolierten Lauf übersprungen.
+- Korrekturrunde 1 prüft die Sample- und Chunkbereiche klassischer MP4/MOV sowie alle Fragmentläufe gegen die
+  `mdat`-Nutzdaten. Eine Hybrid-MP4 mit 744 Bildern überschreitet bei doppelter Zeitlupe die Obergrenze.
+  Weiterführen verlangt unfragmentierte MP4, Hochrechnen unterstützt auch geeignete MOV. Stumme Referenzclips
+  übernehmen keinen Ton. Die Bibliothek liest Cloud-Medien und Begleitdaten auch ohne Cloud-Konfiguration über
+  geprüfte Windows-Dateihandles. Einträge ohne Metadaten geben Folgeaktionen erst nach einer erfolgreichen
+  Dateiprüfung frei.
+- Korrekturprüfung im System-Tempordner mit lokalen Nachbauten. 16 gezielte S4-Tests bestanden. ffprobe dekodierte
+  in drei FFmpeg-Testdateien je 120 Bilder (klassisch, fragmentiert mit leerem Filmkopf, Hybrid). Werkstatt 687 Tests,
+  davon 673 bestanden und 14 übersprungen. Zentrale 223 Tests, JavaScript-Syntaxcheck und `git diff --check` erfolgreich.
+- Korrekturrunde 2 dekodiert Cloud-Videos vor der Dateiplanung per FFmpeg mit 25 s Zeitlimit und gleicht Bildzahl,
+  Laufzeit und bestellte Tonspur ab. Fragmentnummern und Spurzeitstempel müssen durchlaufen. Edit-Listen begrenzen die
+  präsentierte Bildzahl. Eine beschnittene Bildspur sperrt die H3-Folgeaktionen. HTTP-Voll- und Teilabrufe lesen aus
+  demselben geöffneten Handle, auch bei einer Umbenennung. Das Journal findet veröffentlichte und geplante Dateien
+  über interne Junction-Projekte und ihre aufgelösten Pfade.
+- Korrekturprüfung im System-Tempordner mit lokalen Nachbauten und echten H.264/AAC-Testdateien. 22 gezielte S4-Tests
+  bestanden. Werkstatt 693 Tests, davon 679 bestanden und 14 übersprungen. Zentrale 223 Tests,
+  JavaScript-Syntaxcheck und `git diff --check` erfolgreich.
+- Korrekturrunde 3 gleicht vor `_planen` zusätzlich die codierten und per `YUV4MPEG2` dekodierten Bildmaße gegen die
+  gebuchte Auflösungsstufe (`720p` / `1080p`) und das bestellte Seitenverhältnis (`16:9`, `9:16`, `1:1` bzw. `adaptive`
+  anhand der im Angebotssnapshot festgehaltenen Startbildmaße) ab, weist ausgeblendete Tonspuren über Audio-Edit-Liste
+  und dekodierte PCM-Bytes nach (`hat_ton=False`, dauerhaft bewahrt beim erneuten Lesen der Bibliothek; Sperre bei
+  `generate_audio=True`), wählt bei Mehrspur-MP4s einheitlich die Standard-Wiedergabespuren (`Track_enabled`) für
+  Container, Decoder und Bibliothek, berücksichtigt MP4-Drehmatrizen (`90°`/`270°`) für orientierte Wiedergabemaße und
+  sperrt anamorphe sowie gedrehte Quellen für H3, berechnet relative Projektpfade über den logischen Journalpfad sowie
+  laufwerksübergreifend gegen `wurzel` und `reale_wurzel`, und begrenzt den FFmpeg-Prüfprozess per stufengenauem
+  `-max_pixels` sowie Windows-Job-Object (`JOB_OBJECT_LIMIT_PROCESS_MEMORY = 512 MiB` + `KILL_ON_JOB_CLOSE`), inklusive
+  `ffprobe`-Prüfung konstanter nativer Frame-Maße bis zum letzten Bild, aktiver Bilddauer ohne leeren Edit-Vorlauf,
+  getrenntem Video- und Audio-Prüflauf (damit nachlaufender Ton `out_time_us` nicht verfälscht) und automatischer
+  FFmpeg-Standardwiedergabe auch bei gleichrangigen Standardspuren. 126 Cloud-Tests (1 übersprungen), 698
+  Werkstatt-Tests, 223 Zentrale-Tests, Headless-Edge-CDP-E2E und Echtdatei-Prüfung gegen die drei realen `kie.ai`-MP4s
+  (`kling_V1_1.mp4`, `seedance_V1b_1.mp4`, `kling_K1a_1.mp4`) bestanden. Adversariales Diff-Review durch Astra (`xhigh`,
+  Thread `01a23290-b5f0-7081-ae62-f8470b82f28d`): `VERDICT: APPROVED` (siehe `SPEC-studio-look-cloud-REVIEW-LOG.md`).
+
 ## Offen
 
 - **Flash-Next auf zwei RTX 3090: bessere Möglichkeiten? (Recherche 24.11.2026, nichts geändert):** Anlass: Video

@@ -132,23 +132,40 @@ def mp4_video_bauen(pfad, bilder=124, breite=960, hoehe=544, stts=None, ton_s=No
         return _atom(b'edts', _atom(b'elst', struct.pack('>II', 0, len(e)) + b''.join(
             struct.pack('>IiHH', d, z, 1, 0) for d, z in e))) if e else b''
 
-    def spur(art, zeitmass, dauer, eintraege, e, stsd=b''):
+    def spur(art, track_id, zeitmass, dauer, eintraege, e, offset, stsd):
         b, h = (breite, hoehe) if art == b'vide' else (0, 0)
-        tkhd = _atom(b'tkhd', b'\0' * 76 + struct.pack('>II', b << 16, h << 16))
+        tkhd = _atom(b'tkhd', bytes(12) + struct.pack('>I', track_id) + bytes(60) + struct.pack('>II', b << 16, h << 16))
         mdhd = _atom(b'mdhd', struct.pack('>IIIII', 0, 0, 0, zeitmass, dauer) + b'\0' * 4)
         hdlr = _atom(b'hdlr', b'\0' * 8 + art + b'\0' * 13)
-        tabelle = _atom(b'stts', struct.pack('>II', 0, len(eintraege)) + b''.join(struct.pack('>II', n, d) for n, d in eintraege))
-        return _atom(b'trak', tkhd + edts(e) + _atom(b'mdia', mdhd + hdlr + _atom(b'minf', _atom(b'stbl', stsd + tabelle))))
+        n = sum(anzahl for anzahl, _ in eintraege)
+        stts_box = _atom(b'stts', struct.pack('>II', 0, len(eintraege))
+                         + b''.join(struct.pack('>II', anzahl, d) for anzahl, d in eintraege))
+        tabellen = (stsd + stts_box + _atom(b'stsz', struct.pack('>III', 0, 1, n))
+                    + _atom(b'stsc', struct.pack('>IIIII', 0, 1, 1, n, 1))
+                    + _atom(b'stco', struct.pack('>III', 0, 1, offset)))
+        return _atom(b'trak', tkhd + edts(e) + _atom(b'mdia', mdhd + hdlr + _atom(b'minf', _atom(b'stbl', tabellen))))
+
+    ftyp = _atom(b'ftyp', b'isom\0\0\0\0')
+    offset = len(ftyp) + 8
     stts = stts or [(bilder, 512)]
-    spuren = spur(b'vide', 12288, sum(n * d for n, d in stts), stts, bild_elst) * (2 if zwei_bildspuren else 1)
+    bildzahl = sum(n for n, _ in stts)
+    bild_dauer = sum(n * d for n, d in stts)
+    stsd = _atom(b'stsd', struct.pack('>II', 0, 1) + _atom(b'avc1', bytes(78)))
+    spuren = spur(b'vide', 1, 12288, bild_dauer, stts, bild_elst, offset, stsd)
+    nutzdaten = bytes(bildzahl)
+    if zwei_bildspuren:
+        spuren += spur(b'vide', 3, 12288, bild_dauer, stts, bild_elst, offset + len(nutzdaten), stsd)
+        nutzdaten += bytes(bildzahl)
     if not ohne_ton:
         vorlauf = ton_elst[0][1] if ton_elst else 0
-        dauer = round((sum(n for n, _ in stts) / 24 if ton_s is None else ton_s) * tonrate) + vorlauf
+        dauer = round((bildzahl / 24 if ton_s is None else ton_s) * tonrate) + vorlauf
         stsd = _atom(b'stsd', struct.pack('>II', 0, 1) + struct.pack('>I4s6sH', 36, b'mp4a', b'\0' * 6, 1) + b'\0' * 8
                      + struct.pack('>HHHHI', kanaele, 16, 0, 0, tonrate << 16))
-        spuren += spur(b'soun', tonrate, dauer, [(dauer // 1024, 1024)], ton_elst, stsd)
+        n = dauer // 1024
+        spuren += spur(b'soun', 2, tonrate, dauer, [(n, 1024)], ton_elst, offset + len(nutzdaten), stsd)
+        nutzdaten += bytes(n)
     with open(pfad, 'wb') as f:
-        f.write(_atom(b'ftyp', b'isom\0\0\0\0') + _atom(b'mdat', fuellung) + _atom(b'moov', _atom(b'mvhd', b'\0' * 100) + spuren))
+        f.write(ftyp + _atom(b'mdat', nutzdaten + fuellung) + _atom(b'moov', _atom(b'mvhd', bytes(100)) + spuren))
 
 
 def mp4_bauen(pfad, texte):

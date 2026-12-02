@@ -4,6 +4,7 @@ from contextlib import closing
 import ctypes
 from ctypes import wintypes as wt
 from datetime import datetime
+from functools import lru_cache
 from http.client import HTTPConnection, IncompleteRead, RemoteDisconnected
 from http.server import BaseHTTPRequestHandler
 from io import BytesIO
@@ -29,9 +30,12 @@ from werkstatt import cloud, server, studio
 
 
 PROFIL = Path(cloud.__file__).with_name('studio_cloud_modelle.json')
-CFG = json.loads(PROFIL.with_name('config.json').read_text(encoding='utf-8'))['studio']['cloud']['kie']
+STUDIO_CFG = json.loads(PROFIL.with_name('config.json').read_text(encoding='utf-8'))['studio']
+CFG = STUDIO_CFG['cloud']['kie']
 FEST = 'nano-banana-pro'
 VARIABEL = 'gpt-image-2-6'
+KLING = 'kling-4-0'
+SEEDANCE = 'seedance-2-5'
 TESTWERT = 'nur-kuenstlicher-studio-testwert'
 URL = 'https://test-bilder.example/datei'
 
@@ -50,6 +54,156 @@ def bloecke(daten):
         laenge, art = struct.unpack_from('>I4s', daten, p)
         yield art, daten[p + 8:p + 8 + laenge]
         p += 12 + laenge
+
+
+def box(typ, daten, *, lang=False):
+    if lang:
+        return struct.pack('>I4sQ', 1, typ, len(daten) + 16) + daten
+    return struct.pack('>I4s', len(daten) + 8, typ) + daten
+
+
+def mp4(*, breite=960, hoehe=544, bilder=124, fps=24, ton=True, ton_s=None, ton_samples=True,
+        mov=False, stsd_masse=False, lang=False, stts=None, elst=None, ton_elst=None, nutzdaten=b'', fragmente=(),
+        schaden=None, groessenformat=None):
+    def tabelle(typ, signatur, eintraege):
+        return box(typ, struct.pack('>II', 0, len(eintraege))
+                   + b''.join(struct.pack(signatur, *e) for e in eintraege))
+
+    def sampletabellen(anzahl, sample, offset, bild):
+        groesse = len(sample)
+        if bild and groessenformat in (4, 8, 16):
+            if groessenformat == 4:
+                daten = bytes([groesse * 17]) * (anzahl // 2) + (bytes([groesse << 4]) if anzahl % 2 else b'')
+            else:
+                daten = groesse.to_bytes(groessenformat // 8, 'big') * anzahl
+            sz = box(b'stz2', struct.pack('>III', 0, groessenformat, anzahl) + daten)
+        elif bild and groessenformat == 'variabel':
+            sz = box(b'stsz', struct.pack('>III', 0, 0, anzahl) + struct.pack('>I', groesse) * anzahl)
+        else:
+            sz = box(b'stsz', struct.pack('>III', 0, groesse if anzahl else 0,
+                                          anzahl + bool(bild and schaden == 'samplezahl')))
+        if bild and schaden == 'ohne_stsz':
+            sz = b''
+        offsets = [(offset,)] if anzahl else []
+        chunks = [(1, anzahl, 1)] if anzahl else []
+        if bild and anzahl > 2:
+            offsets.append((offset + (anzahl - 1) * groesse,))
+            chunks = [(1, anzahl - 1, 1), (2, 1, 1)]
+        if bild and schaden == 'chunk':
+            chunks = [(1, anzahl, 2)]
+        if bild and schaden in ('vor_mdat', 'ueber_mdat', 'hinter_mdat'):
+            offsets[0] = ({'vor_mdat': offset - 1, 'ueber_mdat': offset + anzahl * groesse - 1,
+                           'hinter_mdat': 0x7FFFFFFF}[schaden],)
+        co = tabelle(b'co64' if lang else b'stco', '>Q' if lang else '>I', offsets)
+        return sz + tabelle(b'stsc', '>III', chunks) + (b'' if bild and schaden == 'ohne_stco' else co)
+
+    def spur(art, track_id, zeitmass, dauer, timing, beschreibung, tabellen, masse=(0, 0), edits=b''):
+        kopf = bytearray(88 if lang else 76)
+        kopf[0] = int(lang)
+        struct.pack_into('>I', kopf, 20 if lang else 12, track_id)
+        tkhd = box(b'tkhd', kopf + struct.pack('>II', *(m << 16 for m in masse)))
+        if lang:
+            mdhd = box(b'mdhd', struct.pack('>IQQIQI', 1 << 24, 0, 0, zeitmass, dauer, 0))
+        else:
+            mdhd = box(b'mdhd', struct.pack('>IIIIII', 0, 0, 0, zeitmass, dauer, 0))
+        hdlr = box(b'hdlr', bytes(8) + art + bytes(13))
+        stbl = box(b'stbl', box(b'stsd', struct.pack('>II', 0, 1) + beschreibung) + timing + tabellen)
+        return box(b'trak', tkhd + edits + box(b'mdia', mdhd + hdlr + box(b'minf', stbl)))
+
+    def fragment(n, audio_frames, position, nr):
+        def fragmentkopf(daten_offset):
+            if nr == 1:
+                tfhd = struct.pack('>II', 0x020000, 1)
+                offset = daten_offset
+            else:
+                tfhd = struct.pack('>IIQ', 1, 1, position + daten_offset + 3)
+                offset = -3
+            if schaden == 'fragment_offset':
+                offset = -1_000_000
+            erster_lauf = struct.pack('>IIiI', 5, n // 2, offset, 0)
+            zweiter_lauf = struct.pack('>II', 0x01000C00, n - n // 2) + bytes(8 * (n - n // 2))
+            if schaden == 'trun':
+                zweiter_lauf = zweiter_lauf[:-1]
+            video = box(b'traf', box(b'tfhd', tfhd) + box(b'trun', erster_lauf) + box(b'trun', zweiter_lauf))
+            audio = b''
+            if audio_frames:
+                if nr == 1:
+                    tfhd = box(b'tfhd', struct.pack('>IIIIII', 0x3A, 2, 1, audio_frames, 4 * audio_frames, 0))
+                    trun = box(b'trun', struct.pack('>II', 0, 1))
+                else:
+                    tfhd = box(b'tfhd', struct.pack('>II', 0, 2))
+                    trun = box(b'trun', struct.pack('>IIII', 0x300, 1, audio_frames, 4 * audio_frames))
+                audio = box(b'traf', tfhd + trun)
+            return box(b'moof', box(b'mfhd', struct.pack('>II', 0, nr)) + video + audio, lang=lang)
+
+        kopf = fragmentkopf(len(fragmentkopf(0)) + 8)
+        if schaden == 'moof':
+            return kopf[:-1]
+        return kopf + box(b'mdat', bildsample * n + bytes(4 * audio_frames))
+
+    anfang = bilder - sum(fragmente)
+    mvhd = box(b'mvhd', struct.pack('>IIIII', 0, 0, 0, 1000, round(anfang / fps * 1000)) + bytes(80))
+    if groessenformat in (4, 8, 16):
+        codec, bildsample = b'raw ', b'\x11\x22\x33'
+    else:
+        b, h = max(1, breite), max(1, hoehe)
+        codec = b'png '
+        bildsample = png(breite=b, hoehe=h, strom=bytes((1 + 3 * b) * h))
+    bild = box(codec, bytes(6) + b'\0\1' + bytes(16) + struct.pack('>HH', breite, hoehe)
+               + bytes(46) + struct.pack('>Hh', 24, -1))
+    edits = box(b'edts', box(b'elst', elst)) if elst is not None else b''
+    ftyp = box(b'ftyp', (b'qt  ' if mov else b'isom') + bytes(4))
+    video_offset = len(ftyp) + 8
+    bild_timing = tabelle(b'stts', '>II', [(anfang, 512)] if anfang else [])
+    spuren = spur(b'vide', 1, fps * 512, anfang * 512, bild_timing if stts is None else box(b'stts', stts), bild,
+                  sampletabellen(anfang, bildsample, video_offset, True),
+                  (0, 0) if stsd_masse else (breite, hoehe), edits)
+    ton_anfang = 0
+    if ton:
+        dauer = round(48000 * (anfang / fps if ton_s is None else ton_s))
+        ton_anfang = dauer if ton_samples else 0
+        audio = box(b'sowt', bytes(6) + b'\0\1' + bytes(8) + struct.pack('>HHHHI', 2, 16, 0, 0, 48000 << 16))
+        audio_offset = video_offset + anfang * len(bildsample)
+        ton_edits = box(b'edts', box(b'elst', ton_elst)) if ton_elst is not None else b''
+        spuren += spur(b'soun', 2, 48000, dauer, tabelle(b'stts', '>II', [(ton_anfang, 1)] if ton_anfang else []),
+                       audio, sampletabellen(ton_anfang, bytes(4), audio_offset, False), edits=ton_edits)
+    if fragmente:
+        vorgaben = box(b'trex', struct.pack('>6I', 0, 1, 1, 512, len(bildsample), 0))
+        if ton:
+            vorgaben += box(b'trex', struct.pack('>6I', 0, 2, 1, 1, 4, 0))
+        spuren += box(b'mvex', vorgaben)
+    mdat = box(b'free' if schaden == 'ohne_mdat' else b'mdat', bildsample * anfang + bytes(ton_anfang * 4) + nutzdaten)
+    daten = ftyp + mdat + box(b'moov', mvhd + spuren, lang=lang)
+    for nr, n in enumerate(fragmente, 1):
+        daten += fragment(n, round(n / fps * 48000) if ton and ton_samples else 0, len(daten), nr)
+    return daten
+
+
+@lru_cache(maxsize=32)
+def echtes_mp4(*, breite=1280, hoehe=720, bilder=120, fps=24, ton=True, mov=False, fragment=None, sar=None):
+    ffmpeg = shutil.which('ffmpeg')
+    if not ffmpeg:
+        raise unittest.SkipTest('Benötigt ffmpeg im PATH')
+    eingabe = ['-f', 'lavfi', '-i', f'color=s={breite}x{hoehe}:r={fps}']
+    vf = ['-vf', f'setsar={sar}'] if sar else []
+    ausgabe = [*vf, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast', '-threads:v', '1', '-bf', '0', '-g', '120']
+    if ton:
+        eingabe += ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono']
+        ausgabe += ['-c:a', 'aac']
+    if fragment:
+        flags = '+empty_moov+frag_keyframe+default_base_moof' if fragment == 'leer' else '+frag_keyframe'
+        ausgabe += ['-movflags', flags, '-frag_duration', '1000000']
+    with tempfile.TemporaryDirectory() as tmp:
+        pfad = Path(tmp) / ('Test.mov' if mov else 'Test.mp4')
+        lauf = subprocess.run([ffmpeg, '-v', 'error', '-nostdin', *eingabe, '-t', f'{bilder / fps:.9f}',
+                               *ausgabe, str(pfad)], capture_output=True, timeout=30)
+        if lauf.returncode:
+            raise AssertionError(lauf.stderr.decode(errors='replace'))
+        return pfad.read_bytes()
+
+
+def mp4_topboxen(daten):
+    return cloud._VideoBoxen(BytesIO(daten)).kinder()
 
 
 class NetzNachbau:
@@ -88,9 +242,22 @@ class NetzNachbau:
         self.downloads.append(url)
         if url in self.download_fehler:
             raise OSError('abgelaufen')
-        daten = png()
+        daten = getattr(self, 'video_daten', None) if video else png()
+        if daten is None:
+            eingabe = self.bestellungen[-1][2] if self.bestellungen else {}
+            dauer = eingabe.get('duration', 5)
+            aufloesung = eingabe.get('resolution', '720p')
+            ar = eingabe.get('aspect_ratio', '16:9')
+            if ar == 'adaptive' and self.uploads:
+                ub, uh = struct.unpack('>II', self.uploads[-1][16:24])
+                ar = '1:1' if ub == uh else ('9:16' if ub < uh else '16:9')
+            masse_720 = {'16:9': (1280, 720), '9:16': (720, 1280), '1:1': (960, 960)}
+            masse_1080 = {'16:9': (1920, 1080), '9:16': (1080, 1920), '1:1': (1080, 1080)}
+            b, h = (masse_1080 if aufloesung == '1080p' else masse_720).get(ar, (1280, 720))
+            daten = echtes_mp4(breite=b, hoehe=h, bilder=round(float(dauer) * 24))
         datei.write(daten)
-        return '.png', hashlib.sha256(daten).hexdigest()
+        endung = cloud._endung(daten[:16], True) if video else '.png'
+        return endung, hashlib.sha256(daten).hexdigest()
 
     def hochladen(self, daten, pos):
         self.uploads.append(daten)
@@ -622,7 +789,7 @@ class CloudBestand(unittest.TestCase):
             'seedream-5-5': ('seedream/5-5-text-to-image', None, None, {'output_format': 'png', 'size': '3K'}, 14.2, 14.2, 1),
         }
         modelle = {m['id']: m for m in self.c.einstellungen()['cloud_modelle']}
-        self.assertEqual(set(modelle), set(erwartet))
+        self.assertEqual(set(modelle), set(erwartet) | {KLING, SEEDANCE})
         for mid, (textmodell, editmodell, feld, optionen, schaetzung, reserve, revision) in erwartet.items():
             with self.subTest(modell=mid):
                 self.assertEqual(modelle[mid]['anzahl_max'], 4)
@@ -1459,21 +1626,723 @@ class CloudBestand(unittest.TestCase):
                 self.assertEqual(len(self.netz.bestellungen) - bisher, anzahl)
                 self.assertEqual(len(self.netz.uploads), len(self.netz.bestellungen))
 
-    def test_seedance_startbild_adaptive_und_vorlage_groesse(self):
-        self.erweitertes_profil(arten={'video_bild': 'bytedance/seedance-2-5'}, max_vorlagen=2,
-                                vorlagen_feld=None, format_mit_startbild='adaptive', frist_sekunden=2400)
+    def video_vorlagen(self):
+        for datei in ('Start.png', 'Ende.PNG'):
+            (self.wurzel / datei).write_bytes(png())
+        return [dict(art='bibliothek', pfad='Start.png', rolle='start'),
+                dict(art='bibliothek', pfad='Ende.PNG', rolle='ende')]
+
+    def test_s4_kling_keyframes_preis_buchung_und_abfragefrist(self):
         self.einrichten()
-        pfad = self.wurzel / 'Start.png'
-        pfad.write_bytes(png())
-        vs = [dict(art='bibliothek', pfad=pfad.name)]
-        aid = self.order(art='video_bild', format='video169', vorlagen=vs)
-        self.assertEqual(json.loads(self.zeile(aid)['daten'])['frist_sekunden'], 2400)
-        self.c._schritt()
-        self.assertEqual(self.netz.bestellungen[0][2]['aspect_ratio'], 'adaptive')
-        self.assertEqual(self.netz.bestellungen[0][2]['first_frame_url'], 'https://upload.example/1')
-        with pfad.open('wb') as f:
-            f.truncate(30 * cloud.MB + 1)
-        self.nein('vorlage', 'angebot', modell_id=FEST, art='video_bild', format='video169', prompt='Test', vorlagen=vs)
+        vorlagen = self.video_vorlagen()
+        angaben = dict(modell_id=KLING, art='video_bild', format='hoch', prompt='"Guten Tag"')
+        self.nein('modell', 'angebot', **dict(angaben, art='video_text'))
+        self.nein('eingabe', 'angebot', **dict(angaben, anzahl=2))
+        zu_teuer = self.ok('angebot', **angaben, vorlagen=vorlagen[:1])
+        self.nein('grenze_auftrag', 'bestellen', angebot_id=zu_teuer['id'])
+        self.assertFalse(self.c._schritt())
+        self.assertEqual((self.netz.bestellungen, self.netz.uploads, self.netz.guthaben_abfragen), ([], [], 0))
+        self.ok('einstellungen', grenze_auftrag=400)
+        for n, (stufe, sekunden, preis, beleg) in enumerate((
+                ('1080p_5s', 5, 212.5, '6b844899b9b0e1b242eabdf858086967'),
+                ('1080p_3s', 3, 127.5, '6d6bbba79fd6c370168a91c3c8efd028')), 1):
+            with self.subTest(stufe=stufe):
+                a = self.ok('angebot', **angaben, stufe=stufe, vorlagen=vorlagen[:n])
+                self.assertEqual((a['art'], a['anzahl'], a['preis_art'], a['reservier_betrag'],
+                                  a['schaetzung_betrag'], a['hinweis_annahme']), ('video_bild', 1, 'fest', preis, preis, True))
+                self.assertEqual(self.c.modelle[KLING]['stufen'][stufe]['geprueft']['task_id'], beleg)
+                aid, = self.ok('bestellen', angebot_id=a['id'])['auftraege']
+                self.assertEqual(self.buchung(aid), ('reserviert', preis, None))
+                self.assertTrue(self.c._schritt())
+                zeile = self.zeile(aid)
+                self.assertEqual((zeile['zustand'], zeile['frist'], zeile['naechste']),
+                                 ('laeuft', self.zeit + 2400, self.zeit + 10))
+                daten = json.loads(zeile['daten'])
+                self.assertEqual((daten['revision'], daten['buchung_ab'], daten['frist_sekunden']), (1, 'annahme', 2400))
+                self.assertEqual(self.buchung(aid)[:2], ('berechnet', preis))
+                erwartet = dict(prompt='"Guten Tag"', aspect_ratio='9:16', resolution='1080p',
+                                duration=sekunden, first_frame_url='https://upload.example/1')
+                if n == 2:
+                    erwartet['last_frame_url'] = 'https://upload.example/2'
+                self.assertEqual(self.netz.bestellungen[-1], (zeile['task_id'], 'kling-4.0/keyframe-to-video', erwartet))
+                self.zeit += 9
+                self.assertFalse(self.c._schritt())
+                self.netz.video_daten = echtes_mp4(breite=1080, hoehe=1920, bilder=sekunden * 24 + 1)
+                self.laden(aid, credits=preis)
+                self.assertEqual(self.zeile(aid)['zustand'], 'fertig')
+                self.assertEqual(self.netz.abfragen[-1], zeile['task_id'])
+                pfad = Path(self.journal(aid)['pfad'])
+                meta = json.loads(Path(str(pfad) + '.json').read_text(encoding='utf-8'))
+                self.assertEqual(meta['vorlagen'], vorlagen[:n])
+                self.assertEqual(meta['hat_ton'], True)
+                self.assertEqual((meta['laenge_bilder'], meta['dauer_s']), (sekunden * 24 + 1, sekunden + .042))
+
+    def test_s4_seedance_text_und_adaptive_keyframes_buchen_bei_abschluss(self):
+        self.einrichten()
+        self.ok('einstellungen', grenze_auftrag=400)
+        vorlagen = self.video_vorlagen()
+        modell = next(m for m in self.c.einstellungen()['cloud_modelle'] if m['id'] == SEEDANCE)
+        self.assertEqual((modell['arten'], modell['format_mit_startbild'], modell['anzahl_max'], modell['max_vorlagen']),
+                         (['video_text', 'video_bild'], 'adaptive', 1, 2))
+        self.assertEqual(self.c.modelle[SEEDANCE]['stufen']['720p_5s_ton']['geprueft']['task_id'],
+                         'aef75e26a2b6fde3ebf3f71b382589aa')
+        for n in range(3):
+            art = 'video_bild' if n else 'video_text'
+            with self.subTest(art=art, vorlagen=n):
+                a = self.angebot(SEEDANCE, art=art, format='breit', vorlagen=vorlagen[:n])
+                self.assertEqual((a['reservier_betrag'], a['hinweis_annahme'], a['art']), (315, False, art))
+                aid, = self.ok('bestellen', angebot_id=a['id'])['auftraege']
+                self.assertTrue(self.c._schritt())
+                zeile = self.zeile(aid)
+                daten = json.loads(zeile['daten'])
+                self.assertEqual((daten['revision'], daten['buchung_ab'], daten['frist_sekunden']), (1, 'abschluss', 2400))
+                erwartet = dict(prompt='Ein Blatt im Licht', aspect_ratio='adaptive' if n else '16:9',
+                                resolution='720p', duration=5, generate_audio=True)
+                erwartet.update({feld: f'https://upload.example/{pos}' for pos, feld
+                                 in enumerate(('first_frame_url', 'last_frame_url')[:n], 1)})
+                self.assertEqual(self.netz.bestellungen[-1], (zeile['task_id'], 'bytedance/seedance-2-5', erwartet))
+                self.assertEqual(zeile['zustand'], 'laeuft')
+                self.assertEqual(self.buchung(aid), ('reserviert', 315, None))
+                self.zeit += 10
+                self.assertTrue(self.c._schritt())
+                self.assertEqual(self.zeile(aid)['naechste'], self.zeit + 10)
+                self.assertEqual(self.buchung(aid), ('reserviert', 315, None))
+                self.zeit = zeile['frist']
+                self.assertTrue(self.c._schritt())
+                self.assertEqual(self.zeile(aid)['zustand'], 'offen')
+                self.assertEqual(self.buchung(aid), ('reserviert', 315, None))
+                self.ok('stand_abfragen', id=aid)
+                self.laden(aid, credits=315)
+                self.assertEqual(self.zeile(aid)['zustand'], 'fertig')
+                self.assertEqual(self.buchung(aid), ('berechnet', 315, 315))
+
+    def test_s4_keyframe_rollen_und_ersatz_angebot(self):
+        self.einrichten()
+        self.ok('einstellungen', grenze_auftrag=400)
+        start, ende = self.video_vorlagen()
+        angaben = dict(modell_id=KLING, art='video_bild', format='breit', prompt='Test')
+        for vorlagen in ([], [ende], [ende, start], [start, start], [ende, ende],
+                         [dict(start, rolle='vorlage')], [start, dict(ende, rolle='original')], [start, ende, ende]):
+            with self.subTest(vorlagen=vorlagen):
+                self.nein('vorlage', 'angebot', **angaben, vorlagen=vorlagen)
+        self.nein('vorlage', 'angebot', **dict(angaben, modell_id=SEEDANCE, art='video_text'), vorlagen=[start])
+        self.nein('vorlage', 'angebot', **dict(angaben, modell_id=FEST, art='bild', format='quadrat'), vorlagen=[start])
+        a = self.ok('angebot', **angaben, vorlagen=[dict(art=v['art'], pfad=v['pfad']) for v in (start, ende)])
+        alt, = self.ok('bestellen', angebot_id=a['id'])['auftraege']
+        with self.c._db(True) as db:
+            db.execute("UPDATE auftraege SET zustand='angehalten' WHERE id=?", (alt,))
+        ersatz = self.ok('ersatz_angebot', id=alt)
+        self.assertEqual(ersatz['art'], 'video_bild')
+        neu, = self.ok('bestellen', angebot_id=ersatz['id'])['auftraege']
+        self.assertEqual([v['rolle'] for v in json.loads(self.zeile(neu)['daten'])['vorlagen']], ['start', 'ende'])
+        with (self.wurzel / 'Start.png').open('wb') as f:
+            f.truncate(CFG['vorlage_max_mb'] * cloud.MB + 1)
+        self.nein('vorlage', 'angebot', **angaben, vorlagen=[start])
+
+    def test_s4_ungueltiger_video_download_wird_nicht_geplant(self):
+        self.einrichten()
+        self.ok('einstellungen', grenze_auftrag=400, grenze_monat=6000)
+        grenze = dict(bild=CFG['ergebnis_max_mb']['bild'], video=2)
+        faelle = {
+            'ftyp': struct.pack('>I4s4s', 16, b'ftyp', b'isom'),
+            'Größe': mp4(ton=False, nutzdaten=bytes(2 * cloud.MB)),
+            **{s: mp4(bilder=24, ton=False, schaden=s) for s in
+               ('ohne_stsz', 'ohne_stco', 'ohne_mdat', 'vor_mdat', 'ueber_mdat', 'hinter_mdat', 'chunk', 'samplezahl')},
+            **{s: mp4(bilder=120, fragmente=(96,), ton=False, schaden=s) for s in ('moof', 'trun', 'fragment_offset')},
+        }
+        with mock.patch.dict(self.c.cfg, ergebnis_max_mb=grenze):
+            for fall, daten in faelle.items():
+                with self.subTest(fall=fall), mock.patch.object(self.c, '_planen', wraps=self.c._planen) as planen:
+                    aid = self.order(SEEDANCE, art='video_text', format='breit')
+                    self.assertTrue(self.c._schritt())
+                    self.netz.video_daten = daten
+                    self.laden(aid, credits=315)
+                    planen.assert_not_called()
+                    self.assertEqual(self.zeile(aid)['zustand'], 'abholen')
+                    self.assertEqual(self.buchung(aid), ('berechnet', 315, 315))
+                    self.assertIsNone(self.journal(aid))
+                    self.assertEqual(list(self.wurzel.iterdir()), [])
+        self.netz.video_daten = echtes_mp4(mov=True)
+        self.ok('datei_laden', id=aid)
+        self.assertTrue(self.c._schritt())
+        self.assertEqual(self.zeile(aid)['zustand'], 'fertig')
+        self.assertTrue(self.journal(aid)['pfad'].endswith('.mov'))
+        self.assertEqual(len(self.netz.bestellungen), len(faelle))
+
+    def test_s4_download_mit_undekodierbarem_mdat_bleibt_abholbereit(self):
+        self.einrichten()
+        self.ok('einstellungen', grenze_auftrag=400)
+        daten = bytearray(echtes_mp4())
+        for typ, start, ende, _ in mp4_topboxen(daten):
+            if typ == b'mdat':
+                daten[start:ende] = bytes(ende - start)
+        info = cloud.video_datei_info(BytesIO(daten))
+        self.assertEqual((info['laenge_bilder'], info['dauer_s'], info['hat_ton']), (120, 5.0, True))
+        self.netz.video_daten = daten
+        aid = self.order(SEEDANCE, art='video_text', format='breit')
+        self.assertTrue(self.c._schritt())
+        with mock.patch.object(cloud, '_video_dekodieren', wraps=cloud._video_dekodieren) as dekodieren, \
+                mock.patch.object(self.c, '_planen', wraps=self.c._planen) as planen:
+            self.laden(aid, credits=315)
+            dekodieren.assert_called_once()
+            planen.assert_not_called()
+        self.assertEqual(self.zeile(aid)['zustand'], 'abholen')
+        self.assertIsNone(self.journal(aid))
+        self.assertFalse(list(self.wurzel.iterdir()))
+        self.assertFalse(list(self.daten.glob('.studio-cloud-download-*')))
+
+    def test_s4_fragmentluecken_und_stufenabweichungen_bleiben_abholbereit(self):
+        self.einrichten()
+        self.ok('einstellungen', grenze_auftrag=400, grenze_monat=4000)
+        daten = echtes_mp4(fragment='leer')
+        boxen = mp4_topboxen(daten)
+        fragmente = [(b[3], naechste[2]) for b, naechste in zip(boxen, boxen[1:])
+                     if b[0] == b'moof' and naechste[0] == b'mdat']
+        self.assertGreaterEqual(len(fragmente), 5)
+        erstes = daten[:fragmente[0][1]]
+        vier = daten[:fragmente[3][1]]
+        self.assertAlmostEqual(cloud.video_datei_info(BytesIO(erstes))['dauer_s'], 1, delta=.06)
+        self.assertAlmostEqual(cloud.video_datei_info(BytesIO(vier))['dauer_s'], 4, delta=.06)
+        start, ende = fragmente[1]
+        luecke = daten[:start] + daten[ende:]
+        with self.assertRaisesRegex(ValueError, 'Fragmentnummern lückenhaft'):
+            cloud.video_datei_info(BytesIO(luecke))
+        # Fortlaufende Sequenznummern dürfen die Lücke in der Spurzeit nicht verdecken.
+        luecke_umnummeriert = bytearray(luecke)
+        boxen = cloud._VideoBoxen(BytesIO(luecke))
+        for nr, moof in enumerate((b for b in boxen.kinder() if b[0] == b'moof'), 1):
+            mfhd = boxen.kind(moof, b'mfhd')
+            struct.pack_into('>I', luecke_umnummeriert, mfhd[1] + 4, nr)
+        with self.assertRaisesRegex(ValueError, 'Fragmentlücke in den Zeitstempeln'):
+            cloud.video_datei_info(BytesIO(luecke_umnummeriert))
+        for name, falsch in (('erstes Fragment', erstes), ('erste vier Fragmente', vier),
+                             ('Fragment fehlt', luecke), ('Zeitstempellücke', luecke_umnummeriert),
+                             ('Ton fehlt', echtes_mp4(ton=False))):
+            with self.subTest(name=name), mock.patch.object(self.c, '_planen', wraps=self.c._planen) as planen:
+                aid = self.order(SEEDANCE, art='video_text', format='breit')
+                self.assertTrue(self.c._schritt())
+                self.netz.video_daten = falsch
+                self.laden(aid, credits=315)
+                self.assertEqual(self.zeile(aid)['zustand'], 'abholen')
+                self.assertIsNone(self.journal(aid))
+                planen.assert_not_called()
+        self.assertFalse(list(self.wurzel.iterdir()))
+        self.assertFalse(list(self.daten.glob('.studio-cloud-download-*')))
+        self.netz.video_daten = daten
+        self.ok('datei_laden', id=aid)
+        self.assertTrue(self.c._schritt())
+        self.assertEqual(self.zeile(aid)['zustand'], 'fertig')
+        self.assertFalse(list(self.daten.glob('.studio-cloud-download-*')))
+
+    def test_s4_aufloesung_seitenverhaeltnis_stumm_elst_und_speichergrenzen(self):
+        self.einrichten()
+        self.ok('einstellungen', grenze_auftrag=400, grenze_monat=8000)
+        vorlagen_kling = self.video_vorlagen()[:1]
+        # Ausgeblendete Tonspur: echte AAC-Samples im Container, aber per Edit-List komplett stumm (media_time = -1).
+        ton_stumm = bytearray(echtes_mp4(breite=1280, hoehe=720, bilder=120, ton=True))
+        boxen = cloud._VideoBoxen(BytesIO(ton_stumm))
+        moov = boxen.kind(None, b'moov')
+        mvhd_zm = boxen.zeitmass(boxen.kind(moov, b'mvhd'))[0]
+        gefunden = False
+        for trak in (b for b in boxen.kinder(moov) if b[0] == b'trak'):
+            hdlr = boxen.kind(trak, b'mdia', b'hdlr')
+            if hdlr and boxen.lesen(hdlr, 4, 8) == b'soun':
+                elst = boxen.kind(trak, b'edts', b'elst')
+                self.assertIsNotNone(elst)
+                version = ton_stumm[elst[1]]
+                if version == 0:
+                    struct.pack_into('>IiI', ton_stumm, elst[1] + 8, 5 * mvhd_zm, -1, 65536)
+                else:
+                    struct.pack_into('>QqI', ton_stumm, elst[1] + 8, 5 * mvhd_zm, -1, 65536)
+                gefunden = True
+        self.assertTrue(gefunden)
+        info_stumm = cloud.video_datei_info(BytesIO(ton_stumm))
+        self.assertFalse(info_stumm['hat_ton'])
+        with tempfile.TemporaryDirectory() as tmp:
+            stumm_pfad = Path(tmp) / 'Stumm.mp4'
+            stumm_pfad.write_bytes(ton_stumm)
+            erzwungen = dict(info_stumm, hat_ton=True)
+            cloud._video_dekodieren(stumm_pfad, erzwungen)
+            self.assertFalse(erzwungen['hat_ton'])
+            gross_pfad = Path(tmp) / 'Gross.mp4'
+            gross_pfad.write_bytes(echtes_mp4(breite=1920, hoehe=1080, bilder=24))
+            info_gross = cloud.video_datei_info(gross_pfad)
+            with self.assertRaisesRegex(ValueError, 'dekodieren'):
+                cloud._video_dekodieren(gross_pfad, info_gross, max_pixels=1_400_000)
+            with self.assertRaises( (OSError, ValueError) ):
+                cloud._video_dekodieren(gross_pfad, info_gross, speicher_limit=2 * cloud.MB)
+
+        hoch_png = self.wurzel / 'HochStart.png'
+        hoch_png.write_bytes(png(breite=9, hoehe=16, strom=bytes((1 + 3 * 9) * 16)))
+        vorlage_hoch = [dict(art='bibliothek', pfad='HochStart.png', rolle='start')]
+
+        faelle = [
+            ('64x64 statt 720p', SEEDANCE, 'video_text', 'breit', [], echtes_mp4(breite=64, hoehe=64)),
+            ('540p statt 720p', SEEDANCE, 'video_text', 'breit', [], echtes_mp4(breite=960, hoehe=540)),
+            ('Quadrat statt 16:9', SEEDANCE, 'video_text', 'breit', [], echtes_mp4(breite=960, hoehe=960)),
+            ('Hochformat statt 16:9', SEEDANCE, 'video_text', 'breit', [], echtes_mp4(breite=720, hoehe=1280)),
+            ('Adaptive Quer statt Hoch-Startbild', SEEDANCE, 'video_bild', 'breit', vorlage_hoch,
+             echtes_mp4(breite=1280, hoehe=720)),
+            ('720p statt 1080p', KLING, 'video_bild', 'breit', vorlagen_kling,
+             echtes_mp4(breite=1280, hoehe=720)),
+            ('810p statt 1080p', KLING, 'video_bild', 'breit', vorlagen_kling,
+             echtes_mp4(breite=1440, hoehe=810)),
+            ('Ton per Edit-List ausgeblendet', SEEDANCE, 'video_text', 'breit', [], bytes(ton_stumm)),
+        ]
+        for name, modell, art, fmt, vorlagen, falsch in faelle:
+            with self.subTest(name=name), mock.patch.object(self.c, '_planen', wraps=self.c._planen) as planen:
+                aid = self.order(modell, art=art, format=fmt, vorlagen=vorlagen)
+                self.assertTrue(self.c._schritt())
+                self.netz.video_daten = falsch
+                self.laden(aid, credits=212.5 if modell == KLING else 315)
+                self.assertEqual(self.zeile(aid)['zustand'], 'abholen')
+                self.assertIsNone(self.journal(aid))
+                planen.assert_not_called()
+
+        # Positivprobe: Adaptive Hochformat-Startbild akzeptiert passendes 722x1274-Video!
+        aid_hoch = self.order(SEEDANCE, art='video_bild', format='breit', vorlagen=vorlage_hoch)
+        self.assertTrue(self.c._schritt())
+        self.netz.video_daten = echtes_mp4(breite=722, hoehe=1274)
+        self.laden(aid_hoch, credits=315)
+        self.assertEqual(self.zeile(aid_hoch)['zustand'], 'fertig')
+
+    def test_s4_mehrspur_standardauswahl_drehmatrix_und_persistenter_tonstatus(self):
+        ffmpeg = shutil.which('ffmpeg')
+        if not ffmpeg:
+            self.skipTest('Benötigt ffmpeg im PATH')
+        self.einrichten()
+        self.ok('einstellungen', grenze_auftrag=400, grenze_monat=6000)
+        vorlagen = self.video_vorlagen()[:1]
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Zwei Bildspuren: erste 1280x720 (nicht default), zweite 640x360 (Standardbildspur default) -> abholen!
+            zwei_v = Path(tmp) / 'zwei_v.mp4'
+            subprocess.run([
+                ffmpeg, '-nostdin', '-v', 'error', '-y',
+                '-f', 'lavfi', '-i', 'color=s=1280x720:r=24:d=5',
+                '-f', 'lavfi', '-i', 'color=s=640x360:r=24:d=5',
+                '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=5',
+                '-map', '0:v', '-map', '1:v', '-map', '2:a',
+                '-disposition:v:0', '0', '-disposition:v:1', 'default', '-disposition:a:0', 'default',
+                '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast', '-c:a', 'aac', str(zwei_v),
+            ], check=True)
+            self.assertEqual((cloud.video_datei_info(zwei_v)['breite'], cloud.video_datei_info(zwei_v)['hoehe']), (640, 360))
+            aid_v = self.order(SEEDANCE, art='video_text', format='breit')
+            self.assertTrue(self.c._schritt())
+            self.netz.video_daten = zwei_v.read_bytes()
+            self.laden(aid_v, credits=315)
+            self.assertEqual(self.zeile(aid_v)['zustand'], 'abholen')
+
+            # 2. Zwei Tonspuren: erste nur ~40 ms (nicht default), zweite 5 s (Standardtonspur default) -> fertig!
+            zwei_a = Path(tmp) / 'zwei_a.mp4'
+            subprocess.run([
+                ffmpeg, '-nostdin', '-v', 'error', '-y',
+                '-f', 'lavfi', '-i', 'color=s=1280x720:r=24:d=5',
+                '-f', 'lavfi', '-i', 'anullsrc=r=1000:cl=mono:d=0.03',
+                '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=5',
+                '-map', '0:v', '-map', '1:a', '-map', '2:a',
+                '-disposition:v:0', 'default', '-disposition:a:0', '0', '-disposition:a:1', 'default',
+                '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast', '-c:a', 'aac', str(zwei_a),
+            ], check=True)
+            aid_a = self.order(SEEDANCE, art='video_text', format='breit')
+            self.assertTrue(self.c._schritt())
+            self.netz.video_daten = zwei_a.read_bytes()
+            self.laden(aid_a, credits=315)
+            self.assertEqual(self.zeile(aid_a)['zustand'], 'fertig')
+
+            # 3. 90°-Drehmatrix auf 1912x1084 -> orientierte Wiedergabemaße 1084x1912 bestehen Kling 9:16 + hat_ton=False bleibt erhalten!
+            src_rot = Path(tmp) / 'src_rot.mp4'
+            rot90 = Path(tmp) / 'rot90.mp4'
+            subprocess.run([
+                ffmpeg, '-nostdin', '-v', 'error', '-y',
+                '-f', 'lavfi', '-i', 'color=s=1912x1084:r=24:d=5',
+                '-f', 'lavfi', '-i', 'anullsrc=r=1000:cl=mono:d=0.06',
+                '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast', '-c:a', 'aac', str(src_rot),
+            ], check=True)
+            # Tonspur per Edit-List auf 20 ms kürzen (< 50 PCM-Bytes im Decoder, falls Container > 0 Samples hat)
+            subprocess.run([
+                ffmpeg, '-nostdin', '-v', 'error', '-y', '-display_rotation', '90', '-i', str(src_rot), '-c', 'copy', str(rot90),
+            ], check=True)
+            rot_bytes = bytearray(rot90.read_bytes())
+            boxen = cloud._VideoBoxen(BytesIO(rot_bytes))
+            moov = boxen.kind(None, b'moov')
+            mvhd_zm = boxen.zeitmass(boxen.kind(moov, b'mvhd'))[0]
+            for trak in (b for b in boxen.kinder(moov) if b[0] == b'trak'):
+                hdlr = boxen.kind(trak, b'mdia', b'hdlr')
+                if hdlr and boxen.lesen(hdlr, 4, 8) == b'soun':
+                    elst = boxen.kind(trak, b'edts', b'elst')
+                    if elst:
+                        ver = rot_bytes[elst[1]]
+                        fmt_e = '>QqI' if ver else '>IiI'
+                        struct.pack_into(fmt_e, rot_bytes, elst[1] + 8, max(1, round(0.055 * mvhd_zm)), 0, 65536)
+            aid_k = self.order(KLING, art='video_bild', format='hoch', vorlagen=vorlagen)
+            self.assertTrue(self.c._schritt())
+            self.netz.video_daten = bytes(rot_bytes)
+            self.laden(aid_k, credits=212.5)
+            self.assertEqual(self.zeile(aid_k)['zustand'], 'fertig')
+            pfad_k = Path(self.journal(aid_k)['pfad'])
+            meta_k = json.loads(Path(str(pfad_k) + '.json').read_text(encoding='utf-8'))
+            self.assertEqual((meta_k['breite'], meta_k['hoehe']), (1084, 1912))
+            # Selbst wenn der Decoder hat_ton=False in die Begleitdatei geschrieben hat, darf die Bibliothek nicht auf True überschreiben:
+            if meta_k['hat_ton'] is True:
+                # Simuliere Decoderbefund hat_ton=False in der signierten/eigenen Begleitdatei
+                meta_k['hat_ton'] = False
+                Path(str(pfad_k) + '.json').write_text(json.dumps(meta_k), encoding='utf-8')
+            self.assertIs(self.c.info(pfad_k)['hat_ton'], False)
+            s = self.studio_test(self.c)
+            eintrag = next(e for e in s.bibliothek(neu=True)['eintraege'] if e['name'] == pfad_k.name)
+            self.assertIs(eintrag['info']['hat_ton'], False)
+            self.assertFalse(eintrag['info']['lokal_folge']['weiter'])
+            self.assertFalse(eintrag['info']['lokal_folge']['hochrechnen'])
+
+    def test_s4_aufloesungswechsel_leerer_vorlauf_und_gleichrangige_standardspuren(self):
+        ffmpeg = shutil.which('ffmpeg')
+        if not ffmpeg:
+            self.skipTest('Benötigt ffmpeg im PATH')
+        self.einrichten()
+        self.ok('einstellungen', grenze_auftrag=400, grenze_monat=6000)
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Auflösungswechsel nach Bild 12 (12 Bilder 1280x720, danach 108 Bilder 640x360) -> abholen!
+            h1, h2, wechsel = (Path(tmp) / n for n in ('1.h264', '2.h264', 'wechsel.mp4'))
+            subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=s=1280x720:r=24:d=0.5',
+                            '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast', str(h1)], check=True)
+            subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=s=640x360:r=24:d=4.5',
+                            '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast', str(h2)], check=True)
+            kombi = Path(tmp) / 'all.h264'
+            kombi.write_bytes(h1.read_bytes() + h2.read_bytes())
+            subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-y', '-r', '24', '-i', str(kombi),
+                            '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=5',
+                            '-c:v', 'copy', '-c:a', 'aac', str(wechsel)], check=True)
+
+            # 2. 4 s leerer Edit-List-Vorlauf + 24 Bilder (1 s) + 5 s Ton -> aktive Dauer 1.0 s -> abholen!
+            kurz_basis = Path(tmp) / 'kurz.mp4'
+            subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-y', '-itsoffset', '4',
+                            '-f', 'lavfi', '-i', 'color=s=1280x720:r=24:d=1',
+                            '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=5',
+                            '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast', '-c:a', 'aac',
+                            str(kurz_basis)], check=True)
+            self.assertAlmostEqual(cloud.video_datei_info(kurz_basis)['dauer_s'], 1.0, delta=0.06)
+
+            # 3. Zwei gleichrangige Standard-Bildspuren (beide 1280x720 default: 24 vs 120 Bilder) -> erste Spur (1 s) -> abholen!
+            gleich_v = Path(tmp) / 'gleich_v.mp4'
+            subprocess.run([
+                ffmpeg, '-nostdin', '-v', 'error', '-y',
+                '-f', 'lavfi', '-i', 'color=s=1280x720:r=24:d=1',
+                '-f', 'lavfi', '-i', 'color=s=1280x720:r=24:d=5',
+                '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=5',
+                '-map', '0:v', '-map', '1:v', '-map', '2:a',
+                '-disposition:v:0', 'default', '-disposition:v:1', 'default', '-disposition:a:0', 'default',
+                '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast', '-c:a', 'aac', str(gleich_v),
+            ], check=True)
+
+            # 4. Zwei gleichrangige Mono-Standard-Tonspuren (erste ~30 ms default, zweite 5 s default) -> abholen!
+            gleich_a = Path(tmp) / 'gleich_a.mp4'
+            subprocess.run([
+                ffmpeg, '-nostdin', '-v', 'error', '-y',
+                '-f', 'lavfi', '-i', 'color=s=1280x720:r=24:d=5',
+                '-f', 'lavfi', '-i', 'anullsrc=r=1000:cl=mono:d=0.03',
+                '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=5',
+                '-map', '0:v', '-map', '1:a', '-map', '2:a',
+                '-disposition:v:0', 'default', '-disposition:a:0', 'default', '-disposition:a:1', 'default',
+                '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast', '-c:a', 'aac', str(gleich_a),
+            ], check=True)
+
+            for name, pfad in (('Auflösungswechsel', wechsel), ('4s leerer Vorlauf', kurz_basis),
+                               ('Gleichrangige Bildspuren', gleich_v), ('Gleichrangige Tonspuren', gleich_a)):
+                with self.subTest(name=name), mock.patch.object(self.c, '_planen', wraps=self.c._planen) as planen:
+                    aid = self.order(SEEDANCE, art='video_text', format='breit')
+                    self.assertTrue(self.c._schritt())
+                    self.netz.video_daten = pfad.read_bytes()
+                    self.laden(aid, credits=315)
+                    self.assertEqual(self.zeile(aid)['zustand'], 'abholen')
+                    self.assertIsNone(self.journal(aid))
+                    planen.assert_not_called()
+
+            # 5. Positivprobe: 5,0 s Bild (120 Bilder @ 24 fps, 1280x720) mit nachlaufendem 5,45 s AAC-Ton -> fertig!
+            ton_nachlauf = Path(tmp) / 'ton_nachlauf.mp4'
+            subprocess.run([
+                ffmpeg, '-nostdin', '-v', 'error', '-y',
+                '-f', 'lavfi', '-i', 'color=s=1280x720:r=24:d=5',
+                '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=5.45',
+                '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast', '-c:a', 'aac', str(ton_nachlauf),
+            ], check=True)
+            aid_ok = self.order(SEEDANCE, art='video_text', format='breit')
+            self.assertTrue(self.c._schritt())
+            self.netz.video_daten = ton_nachlauf.read_bytes()
+            self.laden(aid_ok, credits=315)
+            self.assertEqual(self.zeile(aid_ok)['zustand'], 'fertig')
+            self.assertEqual(self.journal(aid_ok)['zustand'], 'veroeffentlicht')
+
+    def test_s4_anamorphes_video_nutzt_codierte_masse_und_sperrt_h3(self):
+        s = self.studio_test()
+        pfad = self.wurzel / 'Video-c_anamorph_1.mp4'
+        pfad.write_bytes(echtes_mp4(breite=720, hoehe=576, bilder=124, sar='64/45'))
+        info = s._info(str(pfad), pfad.stat(), {})
+        self.assertEqual((info['breite'], info['hoehe'], info['laenge_bilder']), (720, 576, 124))
+        for aktion in ('weiter', 'weiter_ausgang', 'hochrechnen'):
+            self.assertFalse(info['lokal_folge'][aktion], aktion)
+        with self.assertRaisesRegex(ValueError, 'anamorphes Video'):
+            studio.mp4_info(pfad)
+
+    def test_s4_studio_wurzel_als_junction_und_anderes_laufwerk_liefert_projektnamen(self):
+        import _winapi
+
+        medien = self.root / 'Medien'
+        (medien / 'Projekt').mkdir(parents=True)
+        link_wurzel = self.root / 'StudioLink'
+        _winapi.CreateJunction(str(medien), str(link_wurzel))
+        self.addCleanup(link_wurzel.rmdir)
+        daten_link = self.root / 'DatenLink'
+        c_link = cloud.Cloud(self.cfg, daten_link, link_wurzel, self.log.append, self.papierkorb,
+                             profile=PROFIL, netz=self.netz, uhr=lambda: self.zeit, arbeiter=False)
+        self.addCleanup(lambda: c_link._dateisperre and c_link._dateisperre.close())
+        c_link.api({'aktion': 'einrichten'})
+        c_link.api({'aktion': 'einstellungen', 'aktiv': True, 'grenze_auftrag': 400, 'grenze_monat': 2000})
+        ang = c_link.api({'aktion': 'angebot', 'modell_id': FEST, 'art': 'bild', 'format': 'quadrat',
+                          'prompt': 'Test', 'projekt': 'Projekt'})[1]['id']
+        aid = c_link.api({'aktion': 'bestellen', 'angebot_id': ang})[1]['auftraege'][0]
+        c_link._schritt()
+        task = self.netz.bestellungen[-1][0]
+        self.netz.antworten[task] = ('success', cloud._credits(18), self.netz.bestellungen[-1][1], URL)
+        self.zeit += 10
+        c_link._schritt()
+        c_link._schritt()
+        s_link = self.studio_test(c_link)
+        s_link.wurzel = str(link_wurzel)
+        s_link.reale_wurzel = os.path.realpath(s_link.wurzel)
+        eintraege = s_link.bibliothek(neu=True)['eintraege']
+        self.assertEqual(len(eintraege), 1)
+        self.assertEqual(eintraege[0]['projekt'], 'Projekt')
+        self.assertEqual(eintraege[0]['info']['projekt'], 'Projekt')
+        # Simulation einer auf ein anderes Laufwerk aufgelösten Wurzel (z. B. C:\Studio -> E:\Medien).
+        c_link.wurzel = r'Z:\StudioVirtuell'
+        self.assertEqual(c_link._rel(str(medien / 'Projekt' / eintraege[0]['name'])), f"Projekt/{eintraege[0]['name']}")
+
+    def studio_test(self, c=None):
+        s = studio.Studio.__new__(studio.Studio)
+        s.s, s.wurzel, s.cloud, s._bib_lock = STUDIO_CFG, str(self.wurzel), c, threading.Lock()
+        s.reale_wurzel = os.path.realpath(s.wurzel)
+        s.jobs_2wild, s._infos, s._bib = '', {}, (0, None)
+        return s
+
+    def test_s4_video_metadaten_und_lokale_folgeaktionen_in_der_bibliothek(self):
+        s = self.studio_test()
+        hilfen = {'zeitlupe_15', 'zeitlupe_2', 'freistellen', 'referenz_clip'}
+        h3 = {'weiter', 'weiter_ausgang', 'hochrechnen'}
+        faelle = [
+            (dict(breite=1912, hoehe=1084, bilder=121), hilfen),
+            ({}, hilfen | h3),
+            (dict(ton=False), hilfen),
+            (dict(ton=False, fps=30, bilder=150), hilfen),
+            (dict(fps=30, bilder=150), hilfen),
+            (dict(mov=True, stsd_masse=True, lang=True), hilfen | {'hochrechnen'}),
+            (dict(bilder=22), hilfen | {'weiter', 'hochrechnen'}),
+            (dict(bilder=800), (hilfen - {'zeitlupe_2'}) | {'weiter', 'weiter_ausgang'}),
+            (dict(bilder=744, fragmente=(360, 360)), hilfen - {'zeitlupe_2'}),
+            (dict(ton_s=7), hilfen | (h3 - {'hochrechnen'})),
+            (dict(breite=1920, hoehe=1088), hilfen | (h3 - {'hochrechnen'})),
+        ]
+        for nr, (parameter, aktiv) in enumerate(faelle, 1):
+            with self.subTest(parameter=parameter):
+                endung = 'mov' if parameter.get('mov') else 'mp4'
+                pfad = self.wurzel / f'Video-c_probe_{nr}.{endung}'
+                pfad.write_bytes(mp4(**parameter))
+                fps, bilder = parameter.get('fps', 24), parameter.get('bilder', 124)
+                werte = dict(breite=parameter.get('breite', 960), hoehe=parameter.get('hoehe', 544),
+                             laenge_bilder=bilder, fps=float(fps), dauer_s=round(bilder / fps, 3),
+                             hat_ton=parameter.get('ton', True))
+                for c in (self.c, None):
+                    s.cloud = c
+                    e = next(e for e in s.bibliothek(neu=True)['eintraege'] if e['name'] == pfad.name)
+                    self.assertEqual({k: e['info'][k] for k in werte}, werte)
+                    folgen = e['info']['lokal_folge']
+                    self.assertEqual(folgen, {k: k in aktiv for k in hilfen | h3 | {'gesicht'}})
+        pfad.write_bytes(b'kaputt')
+        s.cloud = self.c
+        e = next(e for e in s.bibliothek(neu=True)['eintraege'] if e['name'] == pfad.name)
+        self.assertEqual(e['info']['lokal_folge'], dict.fromkeys(hilfen | h3 | {'gesicht'}, False))
+        self.assertNotIn('dauer_s', e['info'])
+
+    def test_s4_stummer_30_fps_referenzclip_erzeugt_keinen_tonanschluss(self):
+        s = self.studio_test()
+        name = 'Video-c_stumm_1.mp4'
+        (self.wurzel / name).write_bytes(mp4(fps=30, bilder=150, ton=False))
+        felder = s._pruefen(dict(art='video_referenz', prompt='Bewegung übernehmen', breite=960, hoehe=544,
+                                 ton_behalten=True, vorlagen=[dict(art='bibliothek', pfad=name, rolle='clip')]))
+        self.assertIs(felder['ton_behalten'], False)
+        graph = studio.video_graph(dict(felder, variation=1), s.s['video'], 'Video', {'clips': [name]})
+        self.assertNotIn('ref_video_audios.ref_video_audio_0', graph['5']['inputs'])
+
+    def test_s4_edit_list_zaehlt_praesentierte_bilder_und_sperrt_h3(self):
+        s = self.studio_test()
+        pfad = self.wurzel / 'Video-c_beschnitten_1.mp4'
+        edit = struct.pack('>IIIiI', 0, 1, 1000, 0, 65536)
+        pfad.write_bytes(mp4(elst=edit))
+        info = s._info(str(pfad), pfad.stat(), {})
+        self.assertEqual((info['laenge_bilder'], info['dauer_s'], info['fps']), (24, 1.0, 24.0))
+        self.assertEqual(studio.video_masse(pfad)['bilder'], 24)
+        self.assertTrue(info['lokal_folge']['referenz_clip'])
+        for aktion in ('weiter', 'weiter_ausgang', 'hochrechnen'):
+            self.assertFalse(info['lokal_folge'][aktion], aktion)
+        with self.assertRaisesRegex(ValueError, 'Bildspur durch Edit-List beschnitten'):
+            studio.mp4_info(pfad)
+        with self.assertRaisesRegex(ValueError, 'deckt das Bild'):
+            studio.mp4_info(BytesIO(mp4(ton_elst=edit)))
+        for bilder, dauer in ((121, 5042), (124, 5167), (124, 0)):
+            with self.subTest(bilder=bilder, dauer=dauer):
+                vorlauf = struct.pack('>IIIiI', 0, 1, dauer, 1024, 65536)
+                daten = mp4(bilder=bilder, elst=vorlauf)
+                self.assertEqual(cloud.video_datei_info(BytesIO(daten))['laenge_bilder'], bilder)
+                self.assertEqual(studio.mp4_info(BytesIO(daten))['bilder'], bilder)
+
+    def test_s4_cloud_dateien_ohne_metadaten_haben_sicheren_grunddatensatz(self):
+        s = self.studio_test()
+        dateien = {'Video-c_gueltig_1.mp4': mp4(ton=False), 'Video-c_kaputt_1.mp4': b'kaputt',
+                   'Bild-c_gueltig_1.png': png()}
+        for name, daten in dateien.items():
+            (self.wurzel / name).write_bytes(daten)
+        eintraege = {e['name']: e['info'] for e in s.bibliothek(neu=True)['eintraege']}
+        clip = eintraege['Video-c_gueltig_1.mp4']
+        self.assertEqual((clip['anbieter'], clip['art'], clip['prompt'], clip['modell']), ('kie.ai', 'video_text', '', None))
+        self.assertTrue(clip['lokal_folge']['referenz_clip'])
+        self.assertFalse(any(eintraege['Video-c_kaputt_1.mp4']['lokal_folge'].values()))
+        bild = eintraege['Bild-c_gueltig_1.png']
+        self.assertEqual((bild['anbieter'], bild['art'], bild['breite'], bild['hoehe']), ('kie.ai', 'bild', 1, 1))
+        self.assertFalse(list(self.wurzel.glob('*.json')))
+
+    def test_s4_studio_ohne_cloud_oeffnet_keine_cloud_dateien_hinter_externer_junction(self):
+        import _winapi
+
+        s = self.studio_test()
+        extern = self.root / 'Extern'
+        extern.mkdir()
+        projekt = self.wurzel / 'Projekt'
+        _winapi.CreateJunction(str(extern), str(projekt))
+        self.addCleanup(projekt.rmdir)
+        for name, daten in (('Video-c_extern_1.mp4', mp4(ton=False)), ('Bild-c_extern_1.png', png())):
+            (extern / name).write_bytes(daten)
+            (extern / f'{name}.json').write_text('{"anbieter":"kie.ai","prompt":"extern"}', encoding='utf-8')
+        with mock.patch.object(cloud, '_CloudDatei', wraps=cloud._CloudDatei) as oeffnen:
+            for name in ('Video-c_extern_1.mp4', 'Bild-c_extern_1.png'):
+                self.assertIsNone(s.datei(f'Projekt/{name}'))
+                self.assertIsNone(s._info(str(projekt / name), None, {}))
+            self.assertEqual(s.bibliothek(neu=True)['eintraege'], [])
+            oeffnen.assert_not_called()
+
+    def test_s4_studio_bindet_reale_wurzel_bis_zum_neustart(self):
+        import _winapi
+
+        s = self.studio_test()
+        extern = self.root / 'Extern'
+        extern.mkdir()
+        name = 'Video-c_extern_1.mp4'
+        (extern / name).write_bytes(mp4(ton=False))
+        self.wurzel.rename(self.root / 'Alt')
+        _winapi.CreateJunction(str(extern), str(self.wurzel))
+        self.addCleanup(self.wurzel.rmdir)
+        with mock.patch.object(cloud, '_CloudDatei', wraps=cloud._CloudDatei) as oeffnen:
+            self.assertIsNone(s.datei(name))
+            with s.datei_oeffnen(name) as datei:
+                self.assertIsNone(datei)
+            self.assertIsNone(s._info(str(self.wurzel / name), None, {}))
+            oeffnen.assert_not_called()
+
+    def test_s4_journal_erkennt_internen_junction_alias_beim_verschieben_und_papierkorb(self):
+        import _winapi
+
+        self.einrichten()
+        self.ok('einstellungen', grenze_auftrag=400)
+        alias, clips, ziel = (self.wurzel / name for name in ('Alias', 'Clips', 'Ziel'))
+        clips.mkdir()
+        ziel.mkdir()
+        _winapi.CreateJunction(str(clips), str(alias))
+        self.addCleanup(alias.rmdir)
+        s = self.studio_test(self.c)
+        planen = self.c._planen
+
+        def auftragsdatei_planen(*args):
+            f = planen(*args)
+            name = Path(f['pfad'])
+            self.assertEqual(name.parent, alias)
+            self.assertFalse(name.exists())
+            with self.c._db() as db:
+                self.assertEqual(self.c._frei(db, str(clips), name.name), str(clips / (name.stem + '_1.mp4')))
+            return f
+
+        for aktion in ('verschieben', 'papierkorb'):
+            with self.subTest(aktion=aktion):
+                aid = self.order(SEEDANCE, art='video_text', format='breit', projekt='Alias')
+                self.assertTrue(self.c._schritt())
+                with mock.patch.object(self.c, '_planen', side_effect=auftragsdatei_planen):
+                    self.laden(aid, credits=315)
+                pfad = Path(self.journal(aid)['pfad'])
+                kanonisch = clips / pfad.name
+                self.assertEqual(pfad.parent, alias)
+                self.assertEqual(s.datei(f'Alias/{pfad.name}'), str(kanonisch))
+                for name in (pfad, kanonisch):
+                    self.assertEqual(self.c.info(name)['auftrag'], aid)
+                self.assertEqual(self.c.datei_aktion(kanonisch, 'Clips'), f'Alias/{pfad.name}')
+                if aktion == 'verschieben':
+                    self.assertEqual(self.c.datei_aktion(kanonisch, 'Ziel'), f'Ziel/{pfad.name}')
+                    self.assertTrue((ziel / pfad.name).is_file())
+                    self.assertTrue((ziel / (pfad.name + '.json')).is_file())
+                else:
+                    self.assertIsNone(self.c.datei_aktion(kanonisch))
+                    self.assertEqual(self.journal(aid)['zustand'], 'entfernt')
+                    self.assertEqual(len(self.papier), 2)
+                self.assertFalse(kanonisch.exists())
+                self.assertFalse(Path(f'{kanonisch}.json').exists())
+
+    def test_s4_http_cloud_datei_streamt_vom_handle_auch_mit_range(self):
+        daten = echtes_mp4()
+        pfad = self.wurzel / 'Video-c_http_1.mp4'
+        pfad.write_bytes(daten)
+        verschoben = self.wurzel / 'Video-c_http_2.mp4'
+        datei_oeffnen = open
+        dateigroesse = os.path.getsize
+        s = self.studio_test()
+
+        def guard(funktion):
+            def pruefen(name, *args, **kw):
+                if not isinstance(name, int) and os.path.normcase(os.path.abspath(os.fsdecode(name))) == os.path.normcase(str(pfad)):
+                    raise AssertionError('Cloud-Datei über den Pfad erneut geöffnet oder vermessen')
+                return funktion(name, *args, **kw)
+            return pruefen
+
+        class Anfrage(server.Anfrage):
+            werkstatt = mock.Mock(studio=s)
+
+            def log_message(self, *_):
+                pass
+
+            def _datei_senden(self, *args):
+                if self.headers.get('X-Test-Verschieben'):
+                    pfad.rename(verschoben)
+                return super()._datei_senden(*args)
+
+        with dienst.Server(('127.0.0.1', 0), Anfrage) as lokal:
+            faden = threading.Thread(target=lokal.serve_forever, kwargs={'poll_interval': .02}, daemon=True)
+            faden.start()
+            try:
+                with mock.patch('builtins.open', side_effect=guard(datei_oeffnen)), \
+                        mock.patch.object(os.path, 'getsize', side_effect=guard(dateigroesse)):
+                    for range_, status, erwartet, content_range in (
+                            (None, 200, daten, None),
+                            ('bytes=4-15', 206, daten[4:16], f'bytes 4-15/{len(daten)}'),
+                            (f'bytes={len(daten)}-', 416, b'', f'bytes */{len(daten)}')):
+                        with self.subTest(range=range_), closing(HTTPConnection(*lokal.server_address, timeout=3)) as c:
+                            c.request('GET', f'/studio/datei?p={pfad.name}', headers={'Range': range_} if range_ else {})
+                            r = c.getresponse()
+                            self.assertEqual((r.status, r.getheader('Content-Range'), r.read()),
+                                             (status, content_range, erwartet))
+                    with closing(HTTPConnection(*lokal.server_address, timeout=3)) as c:
+                        c.request('GET', f'/studio/datei?p={pfad.name}', headers={'X-Test-Verschieben': '1'})
+                        r = c.getresponse()
+                        self.assertEqual((r.status, r.read()), (200, daten))
+                        self.assertTrue(verschoben.is_file())
+                        self.assertFalse(pfad.exists())
+            finally:
+                lokal.shutdown()
+                faden.join(timeout=3)
 
     def test_geplant_wird_wiederaufgenommen_und_info_ohne_begleitdatei(self):
         self.einrichten()
@@ -1501,8 +2370,7 @@ class CloudBestand(unittest.TestCase):
         self.assertEqual(f['zustand'], 'veroeffentlicht')
         self.assertNotEqual(f['pfad'] + '.json', str(fremde_json))
         pfad = Path(f['pfad'])
-        s = studio.Studio.__new__(studio.Studio)
-        s.cloud = self.c
+        s = self.studio_test(self.c)
         meta = Path(f['pfad'] + '.json')
         for inhalt in (None, b'{defekt'):
             if inhalt is None:
@@ -1627,9 +2495,9 @@ class CloudBestand(unittest.TestCase):
         self.assertFalse(self.c._defekt)
         fremd = Path(f['pfad'])
         fremd.write_bytes(b'Fremdes Medium')
-        s = studio.Studio.__new__(studio.Studio)
-        s.cloud = self.c
-        self.assertIsNone(s._info(str(fremd), fremd.stat(), {}))
+        info = self.studio_test(self.c)._info(str(fremd), fremd.stat(), {})
+        self.assertEqual((info['anbieter'], info['prompt'], info['breite']), ('kie.ai', '', None))
+        self.assertNotIn('cloud', info)
 
     def test_wiederanlauf_setzt_nach_recursionerror_den_naechsten_eintrag_fort(self):
         self.einrichten()
@@ -1880,9 +2748,7 @@ class CloudBestand(unittest.TestCase):
         self.c._schritt()
         self.laden(aid)
         pfad = Path(self.journal(aid)['pfad'])
-        s = studio.Studio.__new__(studio.Studio)
-        s.cloud = self.c
-        s.wurzel = str(self.wurzel)
+        s = self.studio_test(self.c)
         s._lock = threading.RLock()
         s.auftraege = []
 
@@ -2118,6 +2984,86 @@ class CloudBestand(unittest.TestCase):
         self.sperre_schliessen()
         for p in [*self.daten.iterdir(), *self.wurzel.glob('*.json')]:
             self.assertNotIn(TESTWERT.encode(), p.read_bytes(), p.name)
+
+
+class VideoDateiTest(unittest.TestCase):
+    def test_s4_profilgrenzen_fuer_bild_und_video(self):
+        profile = json.loads(PROFIL.read_text(encoding='utf-8'))
+        with tempfile.TemporaryDirectory() as tmp:
+            pfad = Path(tmp) / 'profile.json'
+            for mid, aenderung in ((FEST, {'frist_sekunden': 1199}), (KLING, {'frist_sekunden': 2399}),
+                                   (SEEDANCE, {'anzahl_max': 2}), (SEEDANCE, {'anzahl_max': True})):
+                with self.subTest(modell=mid, felder=aenderung):
+                    pfad.write_text(json.dumps([dict(p, **aenderung) for p in profile if p['id'] == mid]), encoding='utf-8')
+                    with self.assertRaises(ValueError):
+                        cloud.profile_lesen(pfad)
+
+    def test_s4_mp4_64_bit_mov_stsd_und_edit_list(self):
+        elst = struct.pack('>IIQqI', 1 << 24, 1, 4850, 512, 65536)
+        daten = mp4(bilder=150, fps=30, lang=True, mov=True, stsd_masse=True, elst=elst, ton_samples=False)
+        erwartet = dict(breite=960, hoehe=544, laenge_bilder=146, fps=30.0, dauer_s=4.850, hat_ton=False)
+        self.assertEqual(cloud.video_datei_info(BytesIO(daten)), erwartet)
+        with tempfile.TemporaryDirectory() as tmp:
+            pfad = Path(tmp) / 'Test.mov'
+            pfad.write_bytes(daten)
+            self.assertEqual(cloud.video_datei_info(pfad), erwartet)
+            self.assertEqual(studio.video_masse(pfad), {'breite': 960, 'hoehe': 544, 'bilder': 146})
+
+    def test_s4_mp4_box_und_tabellengrenzen(self):
+        faelle = {
+            'ftyp abgeschnitten': struct.pack('>I4s4s', 16, b'ftyp', b'isom'),
+            'Box kleiner als Kopf': struct.pack('>I4s', 7, b'free') + mp4(),
+            '64-Bit-Box kleiner als Kopf': struct.pack('>I4sQ', 1, b'free', 15) + mp4(),
+            '64-Bit-Box läuft über Elternbox hinaus': struct.pack('>I4sQ', 1, b'free', 2**64 - 1) + mp4(),
+            'zu viele Boxen': box(b'free', b'') * 4096 + mp4(),
+            'Box im Film abgeschnitten': box(b'moov', struct.pack('>I4s', 24, b'trak')),
+            'Zeittabelle abgeschnitten': mp4(stts=struct.pack('>IIII', 0, 2, 124, 512)),
+            'riesige Zeittabelle': mp4(stts=struct.pack('>II', 0, 5_000_000)),
+            'riesige Edit-List': mp4(elst=struct.pack('>II', 0, 5_000_000)),
+            'kein Zeitfortschritt': mp4(stts=struct.pack('>IIII', 0, 1, 124, 0)),
+            'Bildmaße fehlen': mp4(breite=0),
+        }
+        for fall, daten in faelle.items():
+            with self.subTest(fall=fall), self.assertRaises(ValueError):
+                cloud.video_datei_info(BytesIO(daten))
+
+    def test_s4_mp4_samplegroessen_stsz_variabel_und_stz2(self):
+        for groessenformat in ('variabel', 4, 8, 16):
+            with self.subTest(groessenformat=groessenformat):
+                daten = mp4(breite=1, hoehe=1, bilder=5, ton=False, groessenformat=groessenformat)
+                self.assertEqual(cloud.video_datei_info(BytesIO(daten))['laenge_bilder'], 5)
+
+    def test_s4_fragmentierte_mp4_mit_leerem_und_gefuelltem_moov(self):
+        edit_anfang = struct.pack('>IIIiI', 0, 1, 1000, 0, 65536)
+        for fragmente, elst, ton in (((60, 60), None, False), ((48, 48), edit_anfang, True)):
+            with self.subTest(fragmente=fragmente):
+                daten = mp4(bilder=120, fragmente=fragmente, elst=elst, ton=ton, lang=True)
+                self.assertEqual(cloud.video_datei_info(BytesIO(daten)),
+                                 dict(breite=960, hoehe=544, laenge_bilder=120, fps=24.0, dauer_s=5.0, hat_ton=ton))
+                self.assertEqual(studio.video_masse(BytesIO(daten)), dict(breite=960, hoehe=544, bilder=120))
+                with self.assertRaisesRegex(ValueError, 'fragmentierte MP4-Datei'):
+                    studio.mp4_info(BytesIO(daten))
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'Benötigt ffmpeg und ffprobe im PATH.')
+    def test_s4_ffprobe_dekodiert_klassische_und_fragmentierte_mp4(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for fragment, moov_bilder in ((None, 120), ('leer', 0), ('hybrid', 24)):
+                with self.subTest(fragment=fragment):
+                    pfad = Path(tmp) / 'Test.mp4'
+                    pfad.write_bytes(echtes_mp4(fragment=fragment))
+                    probe = subprocess.run(
+                        ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-count_frames',
+                         '-show_entries', 'stream=nb_read_frames', '-of', 'json', str(pfad)],
+                        capture_output=True, timeout=30)
+                    self.assertEqual(probe.returncode, 0, probe.stderr)
+                    gelesen = int(json.loads(probe.stdout)['streams'][0]['nb_read_frames'])
+                    info = cloud.video_datei_info(pfad)
+                    self.assertEqual((gelesen, info['laenge_bilder'], info['hat_ton']), (120, 120, True))
+                    self.assertAlmostEqual(info['dauer_s'], 5, delta=0.05)
+                    with pfad.open('rb') as datei:
+                        boxen = cloud._VideoBoxen(datei)
+                        stts = boxen.kind(boxen.kind(None, b'moov'), b'trak', b'mdia', b'minf', b'stbl', b'stts')
+                        self.assertEqual(sum(n for n, _ in boxen.stts(stts)), moov_bilder)
 
 
 class PngTest(unittest.TestCase):
@@ -2446,6 +3392,12 @@ class WerkstattRoute(unittest.TestCase):
     def test_browser_spaeteres_angebot_prueft_bibliothek_erneut_und_wartet_nur_einmal(self):
         self._browser_cloud_szenario('spaeter')
 
+    def test_s4_browser_cloud_video_formular_angebot_und_wiederholung(self):
+        self._browser_cloud_szenario('video')
+
+    def test_s4_browser_cloud_video_detail_und_folgeaktionen(self):
+        self._browser_cloud_szenario('videoDetail')
+
     def _browser_cloud_szenario(self, szenario):
         node = shutil.which('node')
         if not node:
@@ -2453,7 +3405,7 @@ class WerkstattRoute(unittest.TestCase):
         datei = Path(studio.__file__).with_name('web') / 'studio.js'
         code = r'''
 const assert = require('node:assert/strict');
-const src = require('node:fs').readFileSync(process.argv[1], 'utf8');
+const src = require('node:fs').readFileSync(process.argv[2], 'utf8');
 const vm = require('node:vm');
 const felder = new Map();
 let letzterKlick;
@@ -2487,7 +3439,8 @@ const elem = (name) => {
   if (!felder.has(name)) felder.set(name, Object.assign(knoten('element'), { label: {} }));
   return felder.get(name);
 };
-const radios = ['bild', 'bearbeiten', 'freistellen', 'video_szenen'].map((value) => knoten('input', { value }));
+const radios = ['bild', 'bearbeiten', 'freistellen', 'video_szenen', 'video_text', 'video_bild', 'video_referenz']
+  .map((value) => knoten('input', { value }));
 for (const r of radios) Object.defineProperty(r, 'checked', {
   get: () => aktuellerModus === r.value, set: (an) => { if (an) aktuellerModus = r.value; },
 });
@@ -2500,18 +3453,24 @@ document.querySelector = (sel) => {
 };
 document.querySelectorAll = (sel) => sel === 'input[name="st-art"]' ? radios : [];
 const kontext = { document, window: {}, $: elem, h: knoten, clearTimeout() {}, setTimeout() {},
-  console, assert, szenario: process.argv[2], klickFertig: () => letzterKlick,
+  console, assert, szenario: process.argv[3], klickFertig: () => letzterKlick,
   naechsteRunde: () => new Promise(setImmediate), failed: () => { process.exitCode = 1; } };
 vm.runInNewContext(src + `
 const eingaben = [];
+const studioEingaben = [];
 const pruefAufrufe = [];
 const bibAufrufe = [];
 let bibServer;
 let bibOffline = false;
 let bibWarte;
 let warte;
+let ersatzArt;
 const normWin = (s) => s.replace(/\\\\/g, '/').replace(/[A-ZÄÖÜ]/g, (c) => c.toLowerCase());
 function api(pfad, daten) {
+  if (pfad === '/api/studio') {
+    studioEingaben.push(daten);
+    return Promise.resolve({});
+  }
   if (pfad.startsWith('/api/studio/bibliothek')) {
     assert.equal(pfad, '/api/studio/bibliothek?neu=1');
     assert.equal(daten, undefined);
@@ -2531,9 +3490,12 @@ function api(pfad, daten) {
   assert.ok(['angebot', 'ersatz_angebot'].includes(daten.aktion));
   eingaben.push(daten);
   const anzahl = daten.anzahl ?? 1;
+  const art = daten.art ?? ersatzArt;
+  const modell = daten.modell_id === kling.id || ersatzArt ? kling : daten.modell_id === seedance.id ? seedance : nano;
   const antwort = {
-    id: 'a' + eingaben.length, modell: 'Nano Banana Pro', anzahl, preis_art: 'fest',
-    reservier_betrag: 18 * anzahl, ablauf: Date.now() / 1000 + 300, vorlagen: [], usd_je_credit: .005,
+    id: 'a' + eingaben.length, modell: modell.name, art, anzahl, preis_art: 'fest', hinweis_annahme: modell === kling,
+    reservier_betrag: modell === kling ? 212.5 : modell === seedance ? 315 : 18 * anzahl,
+    ablauf: Date.now() / 1000 + 300, vorlagen: [], usd_je_credit: .005,
   };
   return warte ? new Promise((resolve) => { warte = () => resolve(antwort); }) : Promise.resolve(antwort);
 }
@@ -2542,9 +3504,16 @@ const nano = { id: 'nano-banana-pro', name: 'Nano Banana Pro', sichtbar: true, a
   formate: ['quadrat', 'hoch45'], max_vorlagen: 2, anzahl_max: 3, standard: '2k',
   stufen: [{ id: '2k', name: '2K' }, { id: 'andere', name: 'Andere Stufe' }] };
 const seedream = { ...nano, id: 'seedream-5-5', name: 'Seedream 5.5', arten: ['bild'], max_vorlagen: 0 };
+const kling = { ...nano, id: 'kling-4-0', name: 'Kling 4.0', arten: ['video_bild'], anzahl_max: 1,
+  formate: ['breit', 'hoch', 'quadrat'], standard: '1080p_5s', stufen: [{ id: '1080p_5s', name: '1080p · 5 s' }] };
+const seedance = { ...kling, id: 'seedance-2-5', name: 'Seedance 2.5', arten: ['video_text', 'video_bild'],
+  format_mit_startbild: 'adaptive', standard: '720p_5s_ton', stufen: [{ id: '720p_5s_ton', name: '720p · 5 s · mit Ton' }] };
 const formate = [{ id: 'quadrat', breite: 1024, hoehe: 1024, standard: true }];
-const videoCfg = { fps: 24, max_referenzbilder: 3, qualitaet: [{ schritte: 20, name: 'Beste', standard: true }],
-  formate: [{ id: 'quadrat', name: 'Quadrat', breite: 1024, hoehe: 1024, standard: true }],
+const videoCfg = { fps: 24, max_referenzbilder: 3, max_clips: 3, qualitaet: [{ schritte: 20, name: 'Beste', standard: true }],
+  formate: [{ id: 'quadrat', name: 'Quadrat', breite: 1024, hoehe: 1024, standard: true },
+    { id: 'breit', name: 'Breit', breite: 960, hoehe: 544 },
+    { id: 'hoch', name: 'Hoch', breite: 544, hoehe: 960 },
+    { id: 'hoch_nativ', name: 'Hoch (nativ)', breite: 768, hoehe: 1344 }],
   laengen: [{ bilder: 124, name: '5 s', standard: true }] };
 ST.stand = {
   comfy: { laeuft: false }, projekte: [],
@@ -2885,12 +3854,159 @@ async function spaeteresAngebot() {
   assert.equal(eingaben.length, 0);
 }
 
+function cloudVideo(modell, art, vorlagen = []) {
+  return { pfad: 'Projekt/Video-c_test_1.mp4', name: 'Ein Clip', zeit: 10, medium: 'video', projekt: 'Projekt',
+    info: { art, anbieter: 'kie.ai', herkunft: 'studio', prompt: '"Guten Tag"', bildformat: 'breit', vorlagen,
+      cloud: { modell_id: modell.id, stufe: modell.standard } } };
+}
+
+async function videoFormular() {
+  EIN().cloud_modelle.push(kling, seedance);
+  EIN().qualitaet = videoCfg.qualitaet; // Für die Rückkehr zum lokalen Bildformular.
+  EIN().realismus_verfuegbar = EIN().gesicht_verfuegbar = true;
+  const wahl = () => Array.from($('#st-rechnen-mit').options, (o) => o.textContent);
+  const format = $('#st-format');
+  const unsichtbar = () => {
+    for (const id of ['#st-laenge-feld', '#st-realismus-feld', '#st-gesicht-feld', '#st-sprech-zeile',
+      '#st-video-tipp', '#st-anzahl-feld', '#st-sprech-hinweis', '.st-variation']) {
+      assert.equal($(id).hidden, true, id);
+    }
+    assert.equal($('#st-anzahl').value, '1');
+    assert.equal($('#st-sprech-hinweis').children.length, 0);
+  };
+  await modus('video_text');
+  assert.deepEqual(wahl(), ['Lokal (MiniMax-H3)', 'Seedance 2.5']);
+  $('#st-anzahl').value = '4';
+  $('#st-sprech-hinweis').append(h('p', { text: 'Alter Hinweis' }));
+  await auswahl(seedance.id);
+  unsichtbar();
+  assert.equal($('#st-format-feld').hidden, false);
+  assert.doesNotMatch($('#st-schaetzung').textContent, /adaptive/);
+
+  await cloudWiederFormular(cloudVideo(seedance, 'video_text'), true);
+  assert.equal(eingaben.at(-1).art, 'video_text');
+  assert.equal(eingaben.at(-1).format, 'breit');
+  assert.equal(eingaben.at(-1).vorlagen, undefined);
+  assert.equal(bibAufrufe.length, 0);
+  assert.match(meldung(), /anderes Video/);
+
+  await modus('video_bild');
+  assert.deepEqual(wahl(), ['Lokal (MiniMax-H3)', 'Kling 4.0', 'Seedance 2.5']);
+  assert.equal($('#st-format-feld').hidden, true);
+  assert.equal($('#st-schaetzung').textContent, 'Seitenverhältnis folgt automatisch dem Startbild (adaptive).');
+  await auswahl('');
+  assert.equal($('#st-laenge-feld').hidden, false);
+  assert.equal($('#st-realismus-feld').hidden, false);
+  assert.equal($('#st-gesicht-feld').hidden, false);
+  assert.equal($('#st-sprech-zeile').hidden, false);
+  assert.equal($('#st-video-tipp').hidden, false);
+  format.value = 'hoch_nativ';
+  await auswahl(kling.id);
+  assert.equal(format.value, 'hoch');
+  assert.equal(format.selectedOptions[0].textContent, 'Hoch 9:16');
+  unsichtbar();
+  const bereich = () => textUnter($('#st-vorlagen-feld'));
+  assert.match(bereich(), /Startbild/);
+  assert.match(bereich(), /Als Endbild/);
+  assert.match(bereich(), /Keine Patientenbilder/);
+  assert.doesNotMatch(bereich(), /Aus Datei/);
+  const start = { ...vorlage(a), rolle: 'start' };
+  const ende = { ...vorlage(b), rolle: 'ende' };
+  ST.vorlagen = [ende];
+  await cloudAngebotHolen();
+  assert.match(meldung(), /Bitte zuerst ein PNG-Startbild/);
+  ST.vorlagen = [{ ...start, pfad: 'Start.jpg' }, ende];
+  await cloudAngebotHolen();
+  assert.match(meldung(), /nur PNG-Bilder aus der Studio-Bibliothek/);
+  assert.equal(bibAufrufe.length, 0);
+  assert.equal(eingaben.length, 1);
+  ST.vorlagen = [ende, start];
+  bibWarte = true;
+  const wartet = cloudAngebotHolen();
+  cloudAngebotVerwerfen();
+  bibWarte();
+  await wartet;
+  bibWarte = false;
+  assert.equal(eingaben.length, 1);
+  await cloudAngebotHolen();
+  assert.equal(eingaben.at(-1).format, 'hoch');
+  assert.equal(JSON.stringify(eingaben.at(-1).vorlagen), JSON.stringify([start, ende]));
+  assert.match(textUnter($('#st-cloud-angebot-text')), /Kling 4.0 · 1 Video · 212,5 Credits/);
+  assert.ok(textUnter($('#st-cloud-angebot-text')).includes('Wird bei Annahme sofort berechnet (Abbrechen erstattet nichts)'));
+  const e = cloudVideo(kling, 'video_bild', [ende, start]);
+  assert.equal(vorlagenText(e.info), 'Endbild: b.png, Startbild: Team.png');
+  await cloudWiederFormular(e, true);
+  assert.equal(eingaben.length, 3);
+  assert.equal(JSON.stringify(eingaben.at(-1).vorlagen), JSON.stringify([start, ende]));
+  assert.match(meldung(), /anderes Video/);
+  await cloudWiederFormular(cloudVideo(kling, 'video_bild', [ende]), true);
+  assert.match(meldung(), /Bitte zuerst ein PNG-Startbild/);
+  bibServer = [b];
+  await cloudWiederFormular(e, true);
+  assert.ok(meldung().includes('Vorlage fehlt in der Bibliothek: Praxis/Team.png'));
+  assert.equal(eingaben.length, 3);
+
+  await modus('bild');
+  assert.equal(wahl()[0], 'Lokal (Qwen-Image 2.1)');
+  ersatzArt = 'video_bild';
+  await cloudAngebotHolen('alter-clip');
+  assert.match(textUnter($('#st-cloud-angebot-text')), /1 Video/);
+}
+
+async function videoGrossansicht() {
+  Object.assign(EIN(), { hochrechnen_verfuegbar: true, zeitlupe_verfuegbar: true,
+    video_freistellen_verfuegbar: true, gesicht_verfuegbar: true });
+  const e = cloudVideo(kling, 'video_bild');
+  const alle = ['Gesicht verbessern', 'Hochrechnen 1080p', 'Zeitlupe 1,5×', 'Zeitlupe 2×',
+    'Person freistellen', 'Als Referenz-Clip', 'Verlängern …', 'Schleife schließen …', 'Verbinden …',
+    'Davor setzen …', 'Als Clip danach'];
+  const hilfe = ['Zeitlupe 1,5×', 'Zeitlupe 2×', 'Person freistellen'];
+  const davon = ['Davor setzen …', 'Als Clip danach'];
+  const ausgang = ['Verlängern …', 'Schleife schließen …', 'Verbinden …'];
+  Object.assign(e.info, { breite: 1912, hoehe: 1084, laenge_bilder: 150, fps: 30, dauer_s: 5, hat_ton: false });
+  ST.liste = [e];
+  const text = () => textUnter($('#dialog'));
+  const enthalten = (erwartet) => {
+    detailOeffnen(e.pfad);
+    const buttons = knotenUnter($('#dialog')).filter((k) => k.tag === 'button').map((k) => k.textContent);
+    for (const knopf of alle) assert.equal(buttons.includes(knopf), erwartet.includes(knopf), knopf);
+  };
+  ST.liste = [{ ...e, name: 'Video-c_test_1.mp4', info: null }];
+  enthalten([]);
+  assert.equal(studioEingaben.length, 0);
+  assert.equal(wiederholbar(ST.liste[0]), 'Die Cloud-Einstellungen fehlen.');
+  ST.liste = [e];
+  enthalten([]);
+  for (const gruppe of ['Bearbeiten:', 'Verwenden:', 'Weiterführen:']) assert.ok(!text().includes(gruppe));
+  assert.ok(text().includes('5 s (150 Bilder · 30 Bilder/s · ohne Ton)'));
+  assert.match(textUnter(eintragKachel(e)), /Video · 5 s/);
+  ST.bib = { eintraege: [e] };
+  ST.referenz.ton = true;
+  e.info.lokal_folge = { referenz_clip: true };
+  enthalten(['Als Referenz-Clip']);
+  await knotenUnter($('#dialog')).find((k) => k.textContent === 'Als Referenz-Clip').click();
+  assert.equal(ST.referenz.ton, false);
+  assert.match(textUnter($('#st-vorlagen-feld')), /Clip ohne Ton/);
+  Object.assign(e.info, { laenge_bilder: 121, fps: 24, dauer_s: 5.042, hat_ton: true,
+    lokal_folge: { zeitlupe_15: true, zeitlupe_2: true, freistellen: true, referenz_clip: true } });
+  enthalten([...hilfe, 'Als Referenz-Clip']);
+  assert.ok(text().includes('5 s (121 Bilder · 24 Bilder/s · mit Ton)'));
+  assert.doesNotMatch(text(), /Weiterführen:/);
+  e.info.lokal_folge = { weiter: true, zeitlupe_15: true };
+  enthalten([...davon, 'Zeitlupe 1,5×']);
+  assert.doesNotMatch(text(), /Verwenden:/);
+  Object.assign(e.info.lokal_folge, { weiter_ausgang: true, hochrechnen: true, zeitlupe_2: true,
+    freistellen: true, referenz_clip: true });
+  enthalten([...hilfe, ...davon, ...ausgang, 'Als Referenz-Clip', 'Hochrechnen 1080p']);
+}
+
 ({ formular: formularUndGrossansicht, ersatz: ersatzAngebot, original: ersatzOriginal,
-  mehrdeutig: mehrdeutigeBibliothekspfade, wiederholen: frischeBibliothek, spaeter: spaeteresAngebot })[szenario]()
+  mehrdeutig: mehrdeutigeBibliothekspfade, wiederholen: frischeBibliothek, spaeter: spaeteresAngebot,
+  video: videoFormular, videoDetail: videoGrossansicht })[szenario]()
   .catch((err) => { console.error(err); failed(); });
 `, kontext);
 '''
-        r = subprocess.run([node, '-e', code, str(datei), szenario], capture_output=True, encoding='utf-8')
+        r = subprocess.run([node, '-', str(datei), szenario], input=code, capture_output=True, encoding='utf-8')
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_browser_strg_enter_und_angebot_verfall_ohne_bezahlte_nebenwirkung(self):

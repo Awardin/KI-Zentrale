@@ -232,7 +232,14 @@ Ebenen-Layouts im Atelier (Thumbnail, Flyer, Social) und Fibo 2.0 – nur nicht-
   und gewerblich genutzt werden (z. B. YouTube); eine Lizenz braucht es erst bei Weitergabe des Systems (z. B. mit einem
   PC ausgeliefert). Thema abgeschlossen, nicht erneut ansprechen. **MiniMax-H3 (Videos):** Befund 06.10.2026: Die MiniMax H3 Community License (Videomodell, ebenso die H3-LoRAs) nimmt die EU, Großbritannien, Südkorea und die USA vom Lizenzgebiet aus; Nutzung des Modells und seiner Ergebnisse dort ist nach dem Wortlaut nicht erlaubt, MiniMax bietet dafür eine eigene Lizenz an. Sascha hat
   den Befund am 06.10.2026 zur Kenntnis genommen; das Studio rechnet Videos weiter (seine Einschätzung). Nicht erneut
-  ansprechen, außer es kommt Neues dazu. **Offen:** Cloud (kie.ai) evtl. später. Stand, Befunde und Abnahme in [PLAN.md](PLAN.md), Abschnitt Stufe 3 und „Offen“.
+  ansprechen, außer es kommt Neues dazu. Stand, Befunde und Abnahme in [PLAN.md](PLAN.md), Abschnitt Stufe 3 und „Offen“.
+- **Studio-Cloud über kie.ai** (01.12.2026, S3a/S3b/S4, [SPEC-studio-cloud.md](SPEC-studio-cloud.md)): ausdrückliche Wahl je
+  Auftrag im Studio und über `studio.py cloud-angebot` / `cloud-bestellen` / `cloud-stand` (`werkstatt\cloud.py`, eigener
+  Bestand `werkstatt\daten\studio_cloud.sqlite` mit Schätzgrenzen je Auftrag/Monat, kein GPU-Bedarf, kein laufendes ComfyUI
+  nötig, niemals automatischer Rückfall von lokal auf Cloud). Geprüfte Profile in `werkstatt\studio_cloud_modelle.json`
+  (`nano-banana-pro`, `gpt-image-2-6`, `nano-banana-2-1`, `seedream-5-5`, `kling-4-0`, `seedance-2-5`); Vorlagen nur PNG aus
+  der Studio-Bibliothek, im Arbeitsspeicher blockweise bereinigt; Cloud-Videos prüfen Maße, Dauer, Bildrate und Ton und bieten
+  lokale Folgeaktionen nur bei passender Datei an. Bezahlte Bestellungen immer erst nach Saschas ausdrücklichem Ja zum konkreten Angebot.
 
 ## Feste Grenzen
 

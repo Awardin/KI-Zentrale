@@ -325,17 +325,19 @@ class Anfrage(dienst.Anfrage):
                        for n in ('zusammenfassung.js', 'bildvideo.js', 'maske.js', 'studio.js', 'messungen.js',
                                  'texterkennung.js', 'prompts.js')})
 
-    def _datei_senden(self, pfad):
+    def _datei_senden(self, datei, pfad, groesse):
         """Mediendatei der Bibliothek, mit Teilbereichen (Range) für Videos; die Adresse enthält die Änderungszeit."""
         typ = studio.MEDIEN_TYPEN.get(os.path.splitext(pfad)[1].lower(), 'application/octet-stream')
-        groesse = os.path.getsize(pfad)
         start, ende, code = 0, groesse - 1, 200
         m = re.match(r'bytes=(\d*)-(\d*)$', self.headers.get('Range') or '')
         if m and (m.group(1) or m.group(2)):
-            if m.group(1):
-                start, ende = int(m.group(1)), int(m.group(2)) if m.group(2) else groesse - 1
-            else:
-                start = max(0, groesse - int(m.group(2)))
+            try:
+                if m.group(1):
+                    start, ende = int(m.group(1)), int(m.group(2)) if m.group(2) else groesse - 1
+                else:
+                    start = max(0, groesse - int(m.group(2)))
+            except ValueError:
+                start = groesse
             ende = min(ende, groesse - 1)
             if start > ende:
                 self.send_response(416)
@@ -354,15 +356,14 @@ class Anfrage(dienst.Anfrage):
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.end_headers()
         try:
-            with open(pfad, 'rb') as f:
-                f.seek(start)
-                rest = ende - start + 1
-                while rest > 0:
-                    stueck = f.read(min(1048576, rest))
-                    if not stueck:
-                        break
-                    self.wfile.write(stueck)
-                    rest -= len(stueck)
+            datei.seek(start)
+            rest = ende - start + 1
+            while rest > 0:
+                stueck = datei.read(min(1048576, rest))
+                if not stueck:
+                    break
+                self.wfile.write(stueck)
+                rest -= len(stueck)
         except (ConnectionError, OSError):
             pass
 
@@ -443,10 +444,21 @@ class Anfrage(dienst.Anfrage):
             q = parse_qs(urlparse(self.path).query)
             p = (q.get('p') or [''])[0]
             s = self.werkstatt.studio
-            datei = s.datei(p) if pfad == '/studio/datei' else s.vorlage_datei(p, (q.get('von') or [''])[0])
-            if not datei:
-                return self._senden(404, {'fehler': 'Die Datei gibt es nicht (mehr).'})
-            return self._datei_senden(datei)
+            if pfad == '/studio/datei':
+                with s.datei_oeffnen(p) as geoeffnet:
+                    if geoeffnet is not None:
+                        return self._datei_senden(*geoeffnet)
+            else:
+                datei = s.vorlage_datei(p, (q.get('von') or [''])[0])
+                if datei:
+                    try:
+                        f = open(datei, 'rb')
+                    except OSError:
+                        pass
+                    else:
+                        with f:
+                            return self._datei_senden(f, datei, os.fstat(f.fileno()).st_size)
+            return self._senden(404, {'fehler': 'Die Datei gibt es nicht (mehr).'})
         if pfad == '/api/messungen':
             return self._senden(200, self.werkstatt.messungen(neu='neu=1' in self.path))
         if pfad == '/api/texterkennung':

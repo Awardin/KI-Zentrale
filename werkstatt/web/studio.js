@@ -27,6 +27,8 @@ const etwaDauer = (s) => {
 const EIN = () => ST.stand?.einstellungen;
 const VID = () => EIN()?.video;
 const istVideo = (art) => String(art || '').startsWith('video');
+const CLOUD_DATEI_MUSTER = /^(?:Bild|Bearbeitet|Video)-c_[a-z0-9]+_\d+(?:_\d+)*\.(?:png|jpg|webp|mp4|mov)$/i;
+const istCloudEintrag = (e) => e?.info?.anbieter === 'kie.ai' || CLOUD_DATEI_MUSTER.test(e?.name || e?.pfad?.split(/[\\/]/).pop() || '');
 const istClip = (p) => /\.(mp4|webm|mov)$/i.test(p || '');
 const istDateiPfad = (p) => /^[A-Za-z]:[\\/]|^\\\\/.test(p || '');
 const sekundenVon = (bilder) => stZahl(Math.round((bilder / (VID()?.fps || 24)) * 10) / 10);
@@ -399,7 +401,7 @@ function sprechtextMarkieren(feld) {
 function sprechHinweisAktualisieren() {
   const box = $('#st-sprech-hinweis');
   const art = stArt();
-  if (!istVideo(art)) {
+  if (!istVideo(art) || ST.cloudModell) {
     box.hidden = true;
     box.replaceChildren();
     return;
@@ -612,7 +614,7 @@ function groesse() {
 
 function gesichtFormAnpassen(art) {
   const feld = $('#st-gesicht-feld');
-  feld.hidden = !EIN()?.gesicht_verfuegbar || !['video_bild', 'video_referenz'].includes(art);
+  feld.hidden = !!ST.cloudModell || !EIN()?.gesicht_verfuegbar || !['video_bild', 'video_referenz'].includes(art);
   if (feld.hidden) return;
   const [b, hh] = groesse();
   let grund = '';
@@ -717,6 +719,9 @@ function formAnpassen() {
   const v = e.video;
   const art = stArt();
   const cloud = cloudFormAnpassen(art);
+  const cloudModell = cloud ? cloudGewaehltesModell() : null;
+  const startbildFormat = art === 'video_bild' && cloudModell?.format_mit_startbild;
+  const cloudEinzeln = cloud && (cloudModell?.anzahl_max || 1) <= 1;
   const video = istVideo(art);
   const verbessern = art === 'verbessern';
   const freistellen = art === 'freistellen';
@@ -734,7 +739,7 @@ function formAnpassen() {
   $('#st-modell-stufe-feld').hidden = !modell;
   if (modell) modellStufenFuellen();
   $('#st-vorlagen-feld').hidden = !ROLLEN[art];
-  $('#st-format-feld').hidden = !cloud && (bearbeiten || weiter || modell);
+  $('#st-format-feld').hidden = !!startbildFormat || (!cloud && (bearbeiten || weiter || modell));
   $('#st-modus-feld').hidden = !weiter;
   $('#st-neu-feld').hidden = !weiter;
   $('#st-schnitt-feld').hidden = !weiter;
@@ -750,13 +755,13 @@ function formAnpassen() {
   $('#st-staerke-feld').hidden = !verbessern;
   $('#st-stelle-feld').hidden = !verbessern || !e.finden_verfuegbar;
   $('#st-qualitaet').closest('label').hidden = ohne || modell || cloud;
-  document.querySelector('.st-variation').hidden = ohne;
+  document.querySelector('.st-variation').hidden = ohne || cloudEinzeln;
   $('#st-zufall').closest('label').hidden = cloud;
   $('#st-variation').hidden = cloud;
   $('#st-variation-tipp').hidden = cloud;
   // Beim Freistellen sagt man nur, was bleiben soll; die Anweisung an das Modell ist fest. Pose braucht keinen Text.
   $('#st-prompt-feld').hidden = freistellen || pose || modell;
-  $('#st-sprech-zeile').hidden = !video;
+  $('#st-sprech-zeile').hidden = cloud || !video;
   $('#st-sprech').hidden = szenen;
   $('#st-motiv-feld').hidden = !freistellen;
   $('#st-details-feld').hidden = cloud || art !== 'bearbeiten' || !e.details_verfuegbar;
@@ -771,22 +776,23 @@ function formAnpassen() {
   const ausformulieren = !$('#st-ausformulieren-feld').hidden && $('#st-ausformulieren').checked;
   // Realism-LoRA (Stufe 3o): alle Videoarten, wenn die LoRA in ComfyUI liegt; nur auf Wunsch (Räume ohne Personen litten).
   // In der Szenenfolge hat jede Szene ihr eigenes Häkchen (seit 09.10.2026).
-  $('#st-realismus-feld').hidden = !video || !e.realismus_verfuegbar || szenen;
+  $('#st-realismus-feld').hidden = cloud || !video || !e.realismus_verfuegbar || szenen;
   gesichtFormAnpassen(art);
   // Person tauschen (Stufe 3q): nur bei „Video mit Referenz“.
   $('#st-tauschen-feld').hidden = art !== 'video_referenz' || !e.tauschen_verfuegbar;
   vorschlaegeZeichnen(cloud && art === 'bearbeiten' ? '' : art);
   $('#st-eigen').hidden = cloud || ausVorlage || weiter || formatWahl().value !== 'eigen';
-  $('#st-laenge-feld').hidden = !video || weiter || szenen;
+  $('#st-laenge-feld').hidden = cloud || !video || weiter || szenen;
   $('#st-szenen-feld').hidden = !szenen;
   $('#st-pruefen-feld').hidden = !szenen;
   if (szenen) szenenZeichnen();
-  $('#st-video-tipp').hidden = !video;
+  $('#st-video-tipp').hidden = cloud || !video;
   sprechHinweisAktualisieren();
   $('#st-prompt').placeholder = szenen ? PLATZHALTER.szenen : weiter ? PLATZHALTER.weiter : video ? PLATZHALTER.video
     : verbessern ? PLATZHALTER.verbessern : PLATZHALTER.bild;
   $('#st-variation').disabled = zufall;
-  $('#st-anzahl-feld').hidden = !cloud && !zufall;
+  if (cloudEinzeln) $('#st-anzahl').value = '1';
+  $('#st-anzahl-feld').hidden = cloudEinzeln || (!cloud && !zufall);
   $('#st-variation-tipp').textContent = video ? 'Gleiche Nummer und gleiche Einstellungen ergeben dasselbe Video.'
     : 'Gleiche Nummer und gleicher Text ergeben dasselbe Bild.';
   const schritte = +$('#st-qualitaet').value;
@@ -802,6 +808,7 @@ function formAnpassen() {
   $('#st-weiter-hinweis').hidden = !weiter;
   if (cloud) {
     teile.length = 0;
+    if (startbildFormat) teile.push(`Seitenverhältnis folgt automatisch dem Startbild (${startbildFormat}).`);
   } else if (weiter) {
     // Gerechnet wird der ganze neue Clip (mit den festgehaltenen Bildern), in der Größe der Clips.
     const w = weiterWerte();
@@ -1081,7 +1088,7 @@ function maskeFeld(o) {
 }
 
 function zuschnittHinweis(v, e) {
-  if (!['start', 'ende'].includes(v.rolle) || !e?.info?.breite || !e.info.hoehe) return null;
+  if (ST.cloudModell || !['start', 'ende'].includes(v.rolle) || !e?.info?.breite || !e.info.hoehe) return null;
   const [b, hh] = groesse();
   return Math.abs((e.info.breite / e.info.hoehe) / (b / hh) - 1) > 0.03 ? 'wird mittig auf das Videoformat zugeschnitten' : null;
 }
@@ -1134,24 +1141,31 @@ function referenzAuswahl(name, wert, optionen, setzen) {
   return h('label', { class: 'st-feld' }, name, sel);
 }
 
+function ersterReferenzclipStumm() {
+  const clip = ST.vorlagen.find((v) => v.rolle === 'clip');
+  return clip?.art === 'bibliothek' && bibliotheksEintrag(clip.pfad)?.info?.hat_ton === false;
+}
+
+const CLOUD_VORLAGEN_HINWEIS = 'Vorlagen werden zu kie.ai hochgeladen und dort einige Tage gespeichert. Keine Patientenbilder. Fotos vorher im Studio als PNG ablegen.';
+
 function vorlagenZeichnen() {
   const art = stArt();
   const feld = $('#st-vorlagen-feld');
   if (!ROLLEN[art]) { feld.replaceChildren(); return; }
   const e = EIN();
   const v = e.video;
+  const cloud = !!ST.cloudModell;
   const teile = [];
   if (art === 'modell3d') {
     teile.push(vorlagenBereich('vorlage', 'Vorlage', 'ein Drehblatt (vier Ansichten nebeneinander) oder ein Bild des Gegenstands', 1,
       'Aus Datei …', 'oder in der Bibliothek „3D-Modell“'));
   } else if (art === 'bearbeiten') {
-    const cloud = !!ST.cloudModell;
     const max = cloudGewaehltesModell()?.max_vorlagen ?? e.max_vorlagen;
     const anzahl = ST.vorlagen.filter((v) => v.rolle === 'vorlage').length;
     teile.push(vorlagenBereich('vorlage', 'Vorlagen', `bis zu ${max}${cloud ? '' : ', die erste bestimmt die Größe'}`, max,
       cloud ? null : 'Aus Datei …', cloud ? 'In der Bibliothek „Als Vorlage“ wählen.' : 'oder in der Bibliothek „Als Vorlage“'));
     if (cloud) {
-      teile.push(h('p', { class: 'leise', text: 'Vorlagen werden zu kie.ai hochgeladen und dort einige Tage gespeichert. Keine Patientenbilder. Fotos vorher im Studio als PNG ablegen.' }));
+      teile.push(h('p', { class: 'leise', text: CLOUD_VORLAGEN_HINWEIS }));
       if (anzahl > max) teile.push(h('p', { class: 'st-fehler', text: `Bitte Vorlagen entfernen. Dieses Modell erlaubt bis zu ${max}.` }));
     } else if (anzahl > 1) {
       const poseTipp = e.pose_verfuegbar
@@ -1175,9 +1189,14 @@ function vorlagenZeichnen() {
     teile.push(vorlagenBereich('original', 'Bild', 'die Person, deren Haltung übernommen werden soll', 1, 'Aus Datei …',
       'oder in der Bibliothek „Pose-Skelett“'));
   } else if (art === 'video_bild') {
-    teile.push(vorlagenBereich('start', 'Startbild', 'das Video beginnt genau mit diesem Bild', 1, 'Aus Datei …', 'oder in der Bibliothek „Zu Video“'),
-      vorlagenBereich('ende', 'Endbild', 'freiwillig: das Video endet auf diesem Bild', 1, 'Aus Datei …', 'oder in der Bibliothek „Als Endbild“'),
-      h('p', { class: 'leise', text: 'Nur das Startbild ist fest. Wer nicht darauf zu sehen ist, kann sich im Lauf des Videos verändern.' }));
+    teile.push(vorlagenBereich('start', 'Startbild', 'das Video beginnt genau mit diesem Bild', 1,
+      cloud ? null : 'Aus Datei …', cloud ? 'In der Bibliothek „Zu Video“ wählen.' : 'oder in der Bibliothek „Zu Video“'));
+    if (!cloud || (cloudGewaehltesModell()?.max_vorlagen ?? 2) >= 2) {
+      teile.push(vorlagenBereich('ende', 'Endbild', 'freiwillig: das Video endet auf diesem Bild', 1,
+        cloud ? null : 'Aus Datei …', cloud ? 'freiwillig: in der Bibliothek „Als Endbild“ wählen' : 'oder in der Bibliothek „Als Endbild“'));
+    }
+    teile.push(h('p', { class: 'leise', text: cloud ? CLOUD_VORLAGEN_HINWEIS
+      : 'Nur das Startbild ist fest. Wer nicht darauf zu sehen ist, kann sich im Lauf des Videos verändern.' }));
   } else if (art === 'video_szenen') {
     teile.push(vorlagenBereich('start', 'Startbild', 'freiwillig: Szene 1 beginnt genau mit diesem Bild', 1, 'Aus Datei …', 'oder in der Bibliothek „Zu Video“'),
       vorlagenBereich('bild', 'Referenzbilder', `freiwillig, bis zu ${v.max_referenzbilder}: Figuren für Szene 1, im gemeinsamen Teil „Bild 1“ …`,
@@ -1206,6 +1225,8 @@ function vorlagenZeichnen() {
     }
     teile.push(h('p', { class: 'leise', text: WEITER[modus].grenze }));
   } else {
+    const ohneTon = ersterReferenzclipStumm();
+    if (ohneTon) ST.referenz.ton = false;
     teile.push(vorlagenBereich('bild', 'Referenzbilder', `bis zu ${v.max_referenzbilder}; im Text als „Bild 1“, „Bild 2“ … ansprechen`,
       v.max_referenzbilder, 'Bilder aus Datei …', 'oder in der Bibliothek „Als Referenz“'),
     vorlagenBereich('clip', 'Clips', `bis zu ${v.max_clips}, je 2–15 s; Bewegung und Timing werden übernommen („Video 1“ …)`,
@@ -1213,7 +1234,8 @@ function vorlagenZeichnen() {
     h('div', { class: 'st-zwei' },
       referenzAuswahl('Wie genau kopieren', ST.referenz.genau, [['match', 'Normal'], ['max', 'So genau wie möglich (viel langsamer)']],
         (w) => { ST.referenz.genau = w; }),
-      referenzAuswahl('Ton des ersten Clips', ST.referenz.ton ? 'ja' : 'nein', [['ja', 'Behalten'], ['nein', 'Weglassen']],
+      referenzAuswahl('Ton des ersten Clips', ST.referenz.ton ? 'ja' : 'nein',
+        ohneTon ? [['nein', 'Clip ohne Ton']] : [['ja', 'Behalten'], ['nein', 'Weglassen']],
         (w) => { ST.referenz.ton = w === 'ja'; })),
     h('p', { class: 'leise', text: 'Damit ein Gesicht bleibt: die Person im Text benennen und sagen, dass ihr Aussehen vollständig erhalten bleibt. Ein Clip ist der verlässliche Fall.' }));
   }
@@ -1298,7 +1320,10 @@ async function erstellen() {
     Object.assign(daten, { modus: w.modus, neu_sekunden: Math.floor((w.neu / w.fps) * 1000) / 1000,
       schnitt_ende: w.e, schnitt_anfang: w.b });
   }
-  if (art === 'video_referenz') Object.assign(daten, { referenz_genau: ST.referenz.genau, ton_behalten: ST.referenz.ton });
+  if (art === 'video_referenz') {
+    if (ersterReferenzclipStumm()) ST.referenz.ton = false;
+    Object.assign(daten, { referenz_genau: ST.referenz.genau, ton_behalten: ST.referenz.ton });
+  }
   if (art === 'bearbeiten') {
     daten.groesse_von = wieVorlage() ? 'vorlage' : 'format';
     if (hochskaliertAuf()) daten.aufloesung = hochskaliertAuf();
@@ -1631,7 +1656,10 @@ function eintragKachel(e) {
   k.prompt.title = text || '';
   k.meta.textContent = `${projektName(e.projekt)} · ${stDatum(e.zeit)}${i.art === 'bild' && i.unzensiert ? ' · Unzensiert' : ''}${i.cfg > 1 && !i.turbo ? ` · CFG ${stZahl(i.cfg)}` : ''}`;
   if (i.anbieter === 'kie.ai') k.meta.textContent += ` · ${i.modell} · Cloud · kie.ai · ${cloudCredits(i.cloud?.credits)}`;
-  if (k.marke) k.marke.textContent = i.art === 'modell3d' ? '3D-Modell · Vorschau' : i.laenge_bilder ? `Video · ${sekundenVon(i.laenge_bilder)} s` : 'Video';
+  if (k.marke) {
+    const laenge = i.dauer_s != null ? stZahl(Math.round(i.dauer_s * 10) / 10) : i.laenge_bilder ? sekundenVon(i.laenge_bilder) : '';
+    k.marke.textContent = i.art === 'modell3d' ? '3D-Modell · Vorschau' : laenge ? `Video · ${laenge} s` : 'Video';
+  }
   k.flaeche.setAttribute('aria-label', i.art === 'freistellen' ? text
     : `${ART[i.art] || (e.medium === 'video' ? 'Video' : 'Bild')}: ${text || e.name}`);
   const gewaehlt = ST.auswahl.has(e.pfad);
@@ -1771,7 +1799,7 @@ function vorlagenAus(i) {
 
 function wiederholbar(e) {
   const i = e.info || {};
-  if (i.anbieter === 'kie.ai') return i.prompt && i.cloud?.modell_id ? null : 'Die Cloud-Einstellungen fehlen.';
+  if (istCloudEintrag(e)) return i.prompt && i.cloud?.modell_id ? null : 'Die Cloud-Einstellungen fehlen.';
   if (i.art === 'video_hochrechnen' && (!i.hochrechnen || !i.quell_sha256 || i.variation == null)) return 'Die gespeicherten Einstellungen oder die Prüfsumme des Ausgangsvideos fehlen; aus dem Original neu hochrechnen.';
   if (i.art === 'video_gesicht' && (!i.gesicht || !i.quell_sha256 || !i.portraet || !i.portraet_sha256
       || !i.spur_fingerabdruck || i.variation == null)) return 'Gespeicherte Daten fehlen. Bitte das Gesicht vom Original aus erneut verbessern.';
@@ -1984,7 +2012,7 @@ function formZeigen(text, ok = true) {
 }
 
 async function mitAenderungen(e, ausformuliertNehmen = false) {
-  if (e.info?.anbieter === 'kie.ai') return cloudWiederFormular(e, false);
+  if (istCloudEintrag(e)) return cloudWiederFormular(e, false);
   ST.cloudModell = '';
   if (VIDEO_WIEDERHOLBAR.includes(e.info?.art)) return;
   const i = e.info || {};
@@ -2094,13 +2122,18 @@ function zuVideo(e) {
   }
   $('#st-prompt').value = i.prompt ? `${i.prompt}\n\n` : '';
   ST.extra = { quelle: e.pfad };
-  formZeigen('Startbild übernommen. Beschreibe, was im Video passieren soll (Bewegung, Kamera, Gesprochenes), dann „Erstellen“.');
+  formZeigen(cloudGewaehltesModell()
+    ? 'Startbild übernommen. Beschreibe, was im Video passieren soll, und hole ein Angebot.'
+    : 'Startbild übernommen. Beschreibe, was im Video passieren soll (Bewegung, Kamera, Gesprochenes), dann „Erstellen“.');
 }
 
 function verwenden(e, rolle, zielArt, text) {
   const bleiben = stArt() === 'video_szenen' && ['start', 'bild'].includes(rolle); // Szenenfolge: dort einsetzen
   const uebernommen = vorlageDazu({ art: 'bibliothek', pfad: e.pfad, rolle }, bleiben ? null : zielArt);
-  if (uebernommen) formZeigen(ST.cloudModell ? 'Vorlage übernommen. Beschreibe die Änderung und hole ein Angebot.' : text);
+  if (uebernommen && rolle === 'clip' && zielArt === 'video_referenz' && e.info?.hat_ton === false
+      && ST.vorlagen.find((v) => v.rolle === 'clip')?.pfad === e.pfad) ST.referenz.ton = false;
+  if (uebernommen) formZeigen(ST.cloudModell && rolle === 'vorlage'
+    ? 'Vorlage übernommen. Beschreibe die Änderung und hole ein Angebot.' : text);
   else $('#dialog').close();
 }
 
@@ -2128,7 +2161,11 @@ function detailOeffnen(pfad) {
   zeile('Projekt', projektName(e.projekt));
   const hoch = i.art === 'bearbeiten' && i.aufloesung && i.aufloesung !== standardAufl() ? ' · hochskaliert' : '';
   zeile('Größe', i.breite && i.hoehe ? `${i.breite} × ${i.hoehe}${hoch}` : null);
-  if (i.laenge_bilder) zeile('Länge', `${sekundenVon(i.laenge_bilder)} s (${i.laenge_bilder} Bilder)`);
+  if (video && i.dauer_s != null) {
+    const angaben = [i.laenge_bilder && `${i.laenge_bilder} Bilder`, i.fps && `${stZahl(i.fps)} Bilder/s`,
+      i.hat_ton == null ? '' : i.hat_ton ? 'mit Ton' : 'ohne Ton'].filter(Boolean).join(' · ');
+    zeile('Länge', `${stZahl(Math.round(i.dauer_s * 10) / 10)} s${angaben ? ` (${angaben})` : ''}`);
+  } else if (i.laenge_bilder) zeile('Länge', `${sekundenVon(i.laenge_bilder)} s (${i.laenge_bilder} Bilder)`);
   const turbo = (istVideo(i.art) && i.schritte && i.schritte <= (VID()?.turbo_bis_schritte || 8)) || (!istVideo(i.art) && i.turbo)
     ? (!istVideo(i.art) && i.turbo_modell ? ', mit Turbo-Modell' : ', mit Turbo') : '';
   const lora = `${i.acc8 ? ', mit 8-Schritt-LoRA' : i.dmad ? ', mit DMAD (4 Schritte)' : turbo}${i.details ? ', mit Detail-LoRA' : ''}${i.unzensiert ? ', mit Unzensiert-LoRA' : ''}${i.realismus ? ', mit Realism-LoRA' : ''}${i.tauschen ? ', Person getauscht' : ''}${i.vae_dekoder ? ', schnellere VAE (INT8)' : ''}`;
@@ -2177,7 +2214,8 @@ function detailOeffnen(pfad) {
     zeile('Detailstufe', (EIN()?.modell3d_stufen || []).find((s) => s.id === i.stufe)?.name || i.stufe);
   }
   const grund = wiederholbar(e);
-  const cloud = i.anbieter === 'kie.ai';
+  const cloud = istCloudEintrag(e);
+  const lf = i.lokal_folge || {};
   const was = video ? 'Video' : 'Bild';
   const variationHaupt = !grund && !ohneStufe && (!VIDEO_HILFEN.includes(i.art) || i.art === 'video_hochrechnen');
   const knopfVariation = stKnopf('Neue Variation',
@@ -2188,7 +2226,7 @@ function detailOeffnen(pfad) {
   const knopfWiederholen = stKnopf('Identisch wiederholen',
     async () => { if (cloud) return cloudWiederFormular(e, true); await studio(await wiederAnfrage(e, false)); stMelden(`Dasselbe ${was} wird noch einmal erstellt.`, true); d.close(); },
     { id: 'st-detail-wiederholen', haupt: !variationHaupt, aus: !!grund,
-      titel: grund || (cloud ? 'Neues Cloud-Angebot. Das Bild fällt anders aus.'
+      titel: grund || (cloud ? `Neues Cloud-Angebot. Das ${was} fällt anders aus.`
         : 'Gleiche Einstellungen und gleiche Variationsnummer – ergibt dasselbe Ergebnis noch einmal') });
   const ziel = h('select', { 'aria-label': 'Zielprojekt' }, option('', 'Ohne Projekt'),
     ...(ST.stand?.projekte || []).filter((p) => !p.aus_2wild).map((p) => option(p.name, p.name)));
@@ -2200,7 +2238,7 @@ function detailOeffnen(pfad) {
     stMelden(text, true);
     d.close();
   };
-  const gesichtKnopf = video && /\.mp4$/i.test(e.pfad) && EIN()?.gesicht_verfuegbar
+  const gesichtKnopf = video && /\.mp4$/i.test(e.pfad) && EIN()?.gesicht_verfuegbar && (!cloud || lf.gesicht)
     ? stKnopf('Gesicht verbessern', hilfe('video_gesicht', {}, 'Das Gesicht wird nachgerechnet (etwa 4 Minuten).'),
       { aus: true, titel: 'Prüft Video und Porträt …' }) : null;
   if (gesichtKnopf) {
@@ -2209,18 +2247,20 @@ function detailOeffnen(pfad) {
       gesichtKnopf.title = r.grund || GESICHT_KNOPF;
     }).catch((err) => { gesichtKnopf.title = err.message; });
   }
-  const hilfeZeile = video && /\.(mp4|mov)$/i.test(e.pfad) && (gesichtKnopf || EIN()?.zeitlupe_verfuegbar || EIN()?.video_freistellen_verfuegbar || EIN()?.hochrechnen_verfuegbar)
+  const hilfeZeile = video && /\.(mp4|mov)$/i.test(e.pfad)
     ? [['Bearbeiten:',
       ...(gesichtKnopf ? [gesichtKnopf] : []),
-      ...(EIN()?.hochrechnen_verfuegbar ? [stKnopf('Hochrechnen 1080p',
+      ...(EIN()?.hochrechnen_verfuegbar && (!cloud || lf.hochrechnen) ? [stKnopf('Hochrechnen 1080p',
         hilfe('video_hochrechnen', {}, 'Das Video wird hochgerechnet (1920 × 1088, etwa 6 Minuten).'),
         { titel: 'Rechnet das Video in 1920 × 1088 neu: viel schärfer, Ton bleibt. Nicht ganz originalgetreu – Gesichter oft glatter und jünger, kleine Gegenstände können sich ändern. Etwa 6 Minuten. Bis 5 s.' })] : []),
-      ...(EIN()?.zeitlupe_verfuegbar ? [
+      ...(EIN()?.zeitlupe_verfuegbar && (!cloud || lf.zeitlupe_15) ? [
         stKnopf('Zeitlupe 1,5×', hilfe('video_zeitlupe', { faktor: 1.5 }, 'Zeitlupe wird erstellt (1,5-fach so lang, ohne Ton).'),
           { titel: 'Langsamer und länger ohne neu zu rechnen: Zwischenbilder (RIFE), in Sekunden fertig. Für ruhige Videos ohne Ton, etwa Hintergründe' }),
+      ] : []),
+      ...(EIN()?.zeitlupe_verfuegbar && (!cloud || lf.zeitlupe_2) ? [
         stKnopf('Zeitlupe 2×', hilfe('video_zeitlupe', { faktor: 2 }, 'Zeitlupe wird erstellt (doppelt so lang, ohne Ton).'),
           { titel: 'Halbe Geschwindigkeit, doppelte Länge; Zwischenbilder (RIFE), ohne Ton' })] : []),
-      ...(EIN()?.video_freistellen_verfuegbar ? [
+      ...(EIN()?.video_freistellen_verfuegbar && (!cloud || lf.freistellen) ? [
         stKnopf('Person freistellen', hilfe('video_freistellen', { motiv: EIN().video_freistellen_motiv || 'person' },
           'Das Video wird freigestellt (WebM mit durchsichtigem Hintergrund).'),
         { titel: 'Personen behalten, alles andere wird durchsichtig (WebM mit Transparenz, ohne Ton); andere Motive über den Skill' })] : [])]]
@@ -2228,20 +2268,21 @@ function detailOeffnen(pfad) {
   const verwendenZeilen = video && i.art === 'modell3d' ? modellZeilen(e, i)
     : video && /\.webm$/i.test(e.pfad) ? []
     : video
-    ? [...hilfeZeile, ['Verwenden:', stKnopf('Als Referenz-Clip', async () => verwenden(e, 'clip', 'video_referenz', 'Clip als Referenz übernommen. Beschreibe das neue Video, dann „Erstellen“.'),
-      { titel: 'Bewegung und Timing dieses Clips in ein neues Video übernehmen' })],
+    ? [...hilfeZeile, ...(!cloud || lf.referenz_clip ? [['Verwenden:', stKnopf('Als Referenz-Clip',
+      async () => verwenden(e, 'clip', 'video_referenz', 'Clip als Referenz übernommen. Beschreibe das neue Video, dann „Erstellen“.'),
+      { titel: 'Bewegung und Timing dieses Clips in ein neues Video übernehmen' })]] : []),
     // Stufe 3m: der Clip bleibt unverändert, ein neues Stück kommt dazu.
     ['Weiterführen:',
-      stKnopf('Verlängern …', async () => weiterAus(e, 'verlaengern', 'ausgang'),
+      (!cloud || lf.weiter_ausgang) && stKnopf('Verlängern …', async () => weiterAus(e, 'verlaengern', 'ausgang'),
         { titel: 'Ein neues Stück ans Ende setzen; es setzt die letzten 1,6 s mit Bewegung und Ton fort' }),
-      stKnopf('Davor setzen …', async () => weiterAus(e, 'davor', 'ziel'),
+      (!cloud || lf.weiter) && stKnopf('Davor setzen …', async () => weiterAus(e, 'davor', 'ziel'),
         { titel: 'Ein neues Stück an den Anfang setzen; es endet genau auf dem ersten Bild' }),
-      stKnopf('Schleife schließen …', async () => weiterAus(e, 'schleife', 'ausgang'),
+      (!cloud || lf.weiter_ausgang) && stKnopf('Schleife schließen …', async () => weiterAus(e, 'schleife', 'ausgang'),
         { titel: 'Ein neues Stück, das vom Ende zurück zum Anfang führt, etwa für ein Hintergrundvideo in Dauerschleife' }),
-      stKnopf('Verbinden …', async () => weiterAus(e, 'verbinden', 'ausgang'),
+      (!cloud || lf.weiter_ausgang) && stKnopf('Verbinden …', async () => weiterAus(e, 'verbinden', 'ausgang'),
         { titel: 'Dieses Video als ersten Clip; ein neues Stück führt in den zweiten (dort „Als Clip danach“)' }),
-      stKnopf('Als Clip danach', async () => weiterAus(e, 'verbinden', 'ziel'),
-        { titel: 'Dieses Video als zweiten Clip beim Verbinden' })]]
+      (!cloud || lf.weiter) && stKnopf('Als Clip danach', async () => weiterAus(e, 'verbinden', 'ziel'),
+        { titel: 'Dieses Video als zweiten Clip beim Verbinden' })].filter(Boolean)]
     : i.art === 'pose'
       // Pose-Skelett: nur als Bild 1 zum Bearbeiten sinnvoll (Vorschlag „Pose übernehmen“).
       ? [['Verwenden:', stKnopf('Als Pose-Vorlage', async () => alsPoseVorlage(e),
@@ -2319,7 +2360,7 @@ function detailOeffnen(pfad) {
             { aus: !i.prompt || i.art === 'pose' }),
           ...(i.art === 'bild' && i.prompt_ausformuliert ? [stKnopf('Ausformuliert übernehmen …', async () => mitAenderungen(e, true),
             { titel: 'Den ausformulierten Text als Prompt ins Formular übernehmen, um ihn gezielt zu ändern' })] : [])),
-        ...verwendenZeilen.map(([titel, ...knoepfe]) => h('div', { class: 'st-zeile st-verwenden' },
+        ...verwendenZeilen.filter((zeile) => zeile.length > 1).map(([titel, ...knoepfe]) => h('div', { class: 'st-zeile st-verwenden' },
           h('span', { class: 'leise', text: titel }), ...knoepfe)),
         h('dl', { class: 'st-detail-werte' }, ...zeilen),
         h('div', { class: 'st-zeile st-detail-ablage' }, ziel,
@@ -2343,10 +2384,13 @@ const cloudCredits = (wert) => wert == null ? 'Credits unbekannt' : `${stZahl(we
 const cloudKaufmodelle = (art = stArt()) => EIN()?.cloud_verfuegbar
   ? EIN().cloud_modelle.filter((m) => m.arten.includes(art) && m.sichtbar && !m.gesperrt) : [];
 const cloudGewaehltesModell = () => cloudKaufmodelle().find((m) => m.id === ST.cloudModell);
+const cloudMitVorlagen = (art) => art === 'bearbeiten' || art === 'video_bild';
+const CLOUD_VIDEO_FORMATE = { breit: 'Breit 16:9', hoch: 'Hoch 9:16', quadrat: 'Quadrat 1:1' };
+const CLOUD_VIDEO_FORMAT_ALIAS = { quer169: 'breit', video169: 'breit', hoch916: 'hoch', video916: 'hoch' };
 
 function cloudFormAnpassen(art) {
   if (!$('#st-rechnen-mit') || EIN()?.cloud_zustand == null) return false;
-  const cloudArt = ['bild', 'bearbeiten'].includes(art);
+  const cloudArt = ['bild', 'bearbeiten', 'video_text', 'video_bild'].includes(art);
   const modelle = cloudArt ? cloudKaufmodelle(art) : [];
   const auswahl = EIN().cloud_modelle.find((m) => m.id === ST.cloudModell);
   if (ST.cloudModell && (!cloudArt || (auswahl && !auswahl.arten.includes(art)))) {
@@ -2354,9 +2398,11 @@ function cloudFormAnpassen(art) {
     cloudAngebotVerwerfen();
   }
   const wahl = $('#st-rechnen-mit');
-  const signatur = JSON.stringify(modelle.map((m) => [m.id, m.name]));
+  const video = istVideo(art);
+  const signatur = JSON.stringify([video, modelle.map((m) => [m.id, m.name])]);
   if (wahl.dataset.modelle !== signatur) {
-    wahl.replaceChildren(option('', 'Lokal (Qwen-Image 2.1)'), ...modelle.map((m) => option(m.id, m.name)));
+    wahl.replaceChildren(option('', video ? 'Lokal (MiniMax-H3)' : 'Lokal (Qwen-Image 2.1)'),
+      ...modelle.map((m) => option(m.id, m.name)));
     wahl.dataset.modelle = signatur;
   }
   const modell = modelle.find((m) => m.id === ST.cloudModell);
@@ -2377,7 +2423,17 @@ function cloudFormAnpassen(art) {
   const format = $('#st-format');
   for (const o of format.options) o.disabled = !!modell && !modell.formate.includes(o.value);
   if (modell && (!format.selectedOptions.length || format.selectedOptions[0].disabled)) {
-    format.value = [...format.options].find((o) => !o.disabled)?.value || '';
+    const basis = video ? format.value.replace(/_nativ$/, '') : null;
+    const aktive = [...format.options].filter((o) => !o.disabled);
+    format.value = (aktive.find((o) => o.value === basis) || aktive[0])?.value || '';
+  }
+  if (video) {
+    for (const o of format.options) {
+      const f = VID().formate.find((x) => x.id === o.value);
+      if (f && CLOUD_VIDEO_FORMATE[o.value]) {
+        o.textContent = modell ? CLOUD_VIDEO_FORMATE[o.value] : `${f.name} · ${f.breite} × ${f.hoehe}`;
+      }
+    }
   }
   const anzahl = $('#st-anzahl');
   const max = modell?.anzahl_max || 4;
@@ -2397,6 +2453,10 @@ function cloudFormDaten() {
   const daten = { aktion: 'angebot', art, modell_id: ST.cloudModell, stufe: $('#st-cloud-stufe').value,
     format: $('#st-format').value, projekt: $('#st-projekt').value, anzahl: +$('#st-anzahl').value || 1, prompt, zusatz };
   if (art === 'bearbeiten') daten.vorlagen = ST.vorlagen.filter((v) => v.rolle === 'vorlage').map(({ art, pfad }) => ({ art, pfad }));
+  if (art === 'video_bild') {
+    daten.vorlagen = ['start', 'ende'].flatMap((rolle) => ST.vorlagen.filter((v) => v.rolle === rolle)
+      .map(({ art, pfad }) => ({ art, pfad, rolle })));
+  }
   return daten;
 }
 
@@ -2460,7 +2520,8 @@ function cloudAngebotZeichnen(hinweis = '') {
   const uploads = a.vorlagen.length
     ? 'Lädt hoch ' + a.vorlagen.map((v) => `${v.ordner ? v.ordner + '/' : ''}${v.name} (${stZahl(v.groesse)} Bytes)`).join(', ')
     : 'Keine Vorlagen';
-  text.replaceChildren(h('b', { text: `${a.modell} · ${a.anzahl} ${a.anzahl === 1 ? 'Bild' : 'Bilder'} · ${preis} (≈ ${usd})` }),
+  const medium = istVideo(a.art || stArt()) ? (a.anzahl === 1 ? 'Video' : 'Videos') : (a.anzahl === 1 ? 'Bild' : 'Bilder');
+  text.replaceChildren(h('b', { text: `${a.modell} · ${a.anzahl} ${medium} · ${preis} (≈ ${usd})` }),
     h('p', { class: 'leise', text: `${uploads} · ${guthaben} · diesen Monat frei ${stZahl(a.freier_monatsrest)}` }),
     ...(a.hinweis_annahme ? [h('p', { text: 'Wird bei Annahme sofort berechnet (Abbrechen erstattet nichts)' })] : []),
     ...(a.unklarer_vorgaenger ? [h('p', { text: 'Ein gleicher Auftrag wurde möglicherweise bereits berechnet.' })] : []));
@@ -2469,6 +2530,20 @@ function cloudAngebotZeichnen(hinweis = '') {
 }
 
 const CLOUD_BIB_FEHLER = 'Die Bibliothek konnte nicht aktualisiert werden. Bitte die Vorlagen vor dem Angebot prüfen.';
+const CLOUD_STARTBILD_FEHLER = 'Bitte zuerst ein PNG-Startbild aus der Bibliothek wählen.';
+
+function cloudVorlagenFehler(art, vorlagen) {
+  const video = art === 'video_bild';
+  if (video && vorlagen.filter((v) => v.rolle === 'start').length !== 1) return CLOUD_STARTBILD_FEHLER;
+  if (!vorlagen.length) return 'Bitte mindestens eine PNG-Vorlage aus der Bibliothek wählen.';
+  if (vorlagen.some((v) => v.art !== 'bibliothek' || !/\.png$/i.test(v.pfad))) {
+    return video ? 'Für Cloud-Videos sind nur PNG-Bilder aus der Studio-Bibliothek erlaubt.'
+      : 'Für Cloud-Bearbeitung sind nur PNG-Vorlagen aus der Studio-Bibliothek erlaubt.';
+  }
+  const max = cloudGewaehltesModell()?.max_vorlagen;
+  if (vorlagen.length > max) return `Bitte Vorlagen entfernen. Dieses Modell erlaubt bis zu ${max}.`;
+  return '';
+}
 
 async function cloudVorlagenAbgleichen(vorlagen, bib) {
   const offen = [];
@@ -2495,16 +2570,14 @@ async function cloudVorlagenAbgleichen(vorlagen, bib) {
 async function cloudAngebotHolen(ersatz = '', frischeBib = null) {
   if (ST.cloudHolt || ST.cloudBestellt || ST.cloudBestellungOffen) return;
   const daten = ersatz ? { aktion: 'ersatz_angebot', id: ersatz } : cloudFormDaten();
-  if (daten.art === 'bearbeiten') {
-    const vorlagen = daten.vorlagen;
-    const max = cloudGewaehltesModell()?.max_vorlagen;
-    if (!vorlagen.length) return stMelden('Bitte mindestens eine PNG-Vorlage aus der Bibliothek wählen.');
-    if (vorlagen.some((v) => v.art !== 'bibliothek' || !/\.png$/i.test(v.pfad))) {
-      return stMelden('Für Cloud-Bearbeitung sind nur PNG-Vorlagen aus der Studio-Bibliothek erlaubt.');
-    }
-    if (vorlagen.length > max) return stMelden(`Bitte Vorlagen entfernen. Dieses Modell erlaubt bis zu ${max}.`);
+  const mitVorlagen = cloudMitVorlagen(daten.art);
+  if (mitVorlagen) {
+    const fehler = cloudVorlagenFehler(daten.art, daten.vorlagen);
+    if (fehler) return stMelden(fehler);
   }
-  if (!ersatz && !daten.prompt) return stMelden('Bitte beschreiben, welches Bild entstehen soll.');
+  if (!ersatz && !daten.prompt) {
+    return stMelden(istVideo(daten.art) ? 'Bitte beschreiben, welches Video entstehen soll.' : 'Bitte beschreiben, welches Bild entstehen soll.');
+  }
   cloudAngebotVerwerfen();
   const stand = ST.cloudFormStand;
   const form = cloudFormSnapshot();
@@ -2513,7 +2586,7 @@ async function cloudAngebotHolen(ersatz = '', frischeBib = null) {
   erstellenKnopf();
   cloudAngebotZeichnen('Angebot wird geholt …');
   try {
-    if (daten.art === 'bearbeiten') {
+    if (mitVorlagen) {
       const bib = frischeBib ?? await stBibLaden(true);
       if (stand !== ST.cloudFormStand) return;
       if (!bib) return stMelden(CLOUD_BIB_FEHLER);
@@ -2580,34 +2653,38 @@ async function cloudBestellen() {
 async function cloudWiederFormular(e, angebotHolen) {
   const i = e.info;
   const art = i.art;
-  if (!['bild', 'bearbeiten'].includes(art)) return;
+  if (!['bild', 'bearbeiten', 'video_text', 'video_bild'].includes(art)) return;
+  const mitVorlagen = cloudMitVorlagen(art);
   cloudAngebotVerwerfen();
   const stand = ST.cloudFormStand;
   const vorBib = cloudFormSnapshot();
-  const bib = art === 'bearbeiten' ? await stBibLaden(true) : null;
+  const bib = mitVorlagen ? await stBibLaden(true) : null;
   if (stand !== ST.cloudFormStand || vorBib !== cloudFormSnapshot()) return;
   document.querySelector(`input[name="st-art"][value="${art}"]`).checked = true;
   modusSetzen();
   $('#st-anzahl').value = '1';
-  ST.vorlagen = art === 'bearbeiten' ? vorlagenAus(i) : [];
+  ST.vorlagen = mitVorlagen ? vorlagenAus(i) : [];
   ST.rezept = null;
   ST.cloudModell = i.cloud.modell_id;
   const text = [i.prompt, i.zusatz].filter(Boolean).join('\n\n');
   $('#st-prompt').value = text;
   ST.cloudVorbelegung = { text, prompt: i.prompt, zusatz: i.zusatz || '' };
   $('#st-projekt').value = zielProjekt(e);
-  if (i.bildformat) $('#st-format').value = i.bildformat;
+  if (i.bildformat) $('#st-format').value = (istVideo(art) && CLOUD_VIDEO_FORMAT_ALIAS[i.bildformat]) || i.bildformat;
   formAnpassen();
   setze('#st-cloud-stufe', i.cloud.stufe, cloudGewaehltesModell()?.standard || '');
   const verfuegbar = !!cloudGewaehltesModell();
-  const hinweis = 'Cloud-Modelle liefern bei Wiederholung ein anderes Bild.';
-  if (art === 'bearbeiten') {
+  const hinweis = istVideo(art) ? 'Cloud-Modelle liefern bei Wiederholung ein anderes Video.'
+    : 'Cloud-Modelle liefern bei Wiederholung ein anderes Bild.';
+  if (mitVorlagen) {
     if (!bib) return formZeigen(CLOUD_BIB_FEHLER, false);
     const erwartet = Math.max(1, i.vorlagen?.length || 0, i.cloud.hochgeladen?.length || 0);
     if (ST.vorlagen.length < erwartet) {
       return formZeigen('Gespeicherte Bibliothekspfade fehlen. Bitte die PNG-Vorlagen vor dem Angebot neu wählen.', false);
     }
     const geprueft = ST.vorlagen.map((v) => ({ ...v }));
+    const vorlagenFehler = cloudVorlagenFehler(art, geprueft);
+    if (vorlagenFehler) return formZeigen(vorlagenFehler, false);
     const nachForm = cloudFormSnapshot();
     const fehler = await cloudVorlagenAbgleichen(geprueft, bib);
     if (stand !== ST.cloudFormStand || nachForm !== cloudFormSnapshot()) return;

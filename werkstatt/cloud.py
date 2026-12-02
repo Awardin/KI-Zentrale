@@ -1,4 +1,5 @@
 """Cloud-Bestand und eigener Arbeiter für kie.ai."""
+from bisect import bisect_right
 from contextlib import contextmanager, nullcontext
 import ctypes
 from ctypes import wintypes as wt
@@ -7,7 +8,9 @@ from decimal import Decimal, InvalidOperation, ROUND_CEILING
 import hashlib
 import http.client
 import ipaddress
+from itertools import pairwise
 import json
+import math
 import msvcrt
 import os
 from pathlib import Path
@@ -16,6 +19,7 @@ import shutil
 import socket
 import sqlite3
 import struct
+import subprocess
 import tempfile
 import threading
 import time
@@ -114,6 +118,29 @@ _KERNEL.SetFileInformationByHandle.argtypes = [wt.HANDLE, ctypes.c_int, wt.LPVOI
 _KERNEL.SetFileInformationByHandle.restype = wt.BOOL
 _KERNEL.LocalFree.argtypes = [wt.LPVOID]
 _KERNEL.LocalFree.restype = wt.LPVOID
+_KERNEL.CreateJobObjectW.argtypes = [wt.LPVOID, wt.LPCWSTR]
+_KERNEL.CreateJobObjectW.restype = wt.HANDLE
+_KERNEL.SetInformationJobObject.argtypes = [wt.HANDLE, ctypes.c_int, wt.LPVOID, wt.DWORD]
+_KERNEL.SetInformationJobObject.restype = wt.BOOL
+_KERNEL.AssignProcessToJobObject.argtypes = [wt.HANDLE, wt.HANDLE]
+_KERNEL.AssignProcessToJobObject.restype = wt.BOOL
+
+
+class _JobIoZaehler(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_ulonglong) for n in ('lesen', 'schreiben', 'sonst', 'lese_bytes', 'schreib_bytes', 'sonst_bytes')]
+
+
+class _JobGrundgrenzen(ctypes.Structure):
+    _fields_ = [('nutzerzeit_prozess', ctypes.c_longlong), ('nutzerzeit_job', ctypes.c_longlong),
+                ('flags', wt.DWORD), ('min_ws', ctypes.c_size_t), ('max_ws', ctypes.c_size_t),
+                ('aktive_prozesse', wt.DWORD), ('affinitaet', ctypes.c_size_t),
+                ('prioritaet', wt.DWORD), ('scheduling', wt.DWORD)]
+
+
+class _JobSpeichergrenzen(ctypes.Structure):
+    _fields_ = [('grund', _JobGrundgrenzen), ('io', _JobIoZaehler),
+                ('prozess_speicher', ctypes.c_size_t), ('job_speicher', ctypes.c_size_t),
+                ('spitze_prozess', ctypes.c_size_t), ('spitze_job', ctypes.c_size_t)]
 
 
 class _IoStatusBlock(ctypes.Structure):
@@ -125,6 +152,8 @@ _NTDLL.NtSetInformationFile.argtypes = [wt.HANDLE, ctypes.POINTER(_IoStatusBlock
 _NTDLL.NtSetInformationFile.restype = wt.LONG
 _NTDLL.RtlNtStatusToDosError.argtypes = [wt.LONG]
 _NTDLL.RtlNtStatusToDosError.restype = wt.ULONG
+_NTDLL.NtResumeProcess.argtypes = [wt.HANDLE]
+_NTDLL.NtResumeProcess.restype = wt.LONG
 
 
 class _Trustee(ctypes.Structure):
@@ -233,9 +262,14 @@ class _CloudDatei(_CloudHandle):
             freigabe = 1 | (4 if shell else 0)  # FILE_SHARE_READ, ggf. FILE_SHARE_DELETE
             super().__init__(pfad, zugriff, freigabe, 0x00200000)  # FILE_FLAG_OPEN_REPARSE_POINT
 
-    def anfang(self):
-        if not _KERNEL.SetFilePointerEx(self.handle, 0, None, 0):
+    def seek(self, offset, whence=os.SEEK_SET):
+        position = ctypes.c_longlong()
+        if not _KERNEL.SetFilePointerEx(self.handle, offset, ctypes.byref(position), whence):
             raise ctypes.WinError(ctypes.get_last_error())
+        return position.value
+
+    def anfang(self):
+        self.seek(0)
 
     def lesen(self, n):
         puffer = ctypes.create_string_buffer(n)
@@ -243,6 +277,9 @@ class _CloudDatei(_CloudHandle):
         if not _KERNEL.ReadFile(self.handle, puffer, n, ctypes.byref(gelesen), None):
             raise ctypes.WinError(ctypes.get_last_error())
         return puffer[:gelesen.value]
+
+    def read(self, n):
+        return self.lesen(n)
 
     def write(self, daten):
         ansicht = memoryview(daten)
@@ -284,6 +321,742 @@ class _CloudDatei(_CloudHandle):
 
 def ist_cloud_datei(pfad):
     return bool(CLOUD_DATEINAME.fullmatch(os.path.basename(pfad)))
+
+
+def _studio_sicher(reale_wurzel, pfad, *, unterordner=False):
+    if os.fspath(pfad).startswith(('\\\\', '//')):
+        raise CloudFehler('pfad')
+    real = os.path.realpath(pfad)
+    wurzel, ziel = map(os.path.normcase, (reale_wurzel, real))
+    try:
+        if (not real.startswith(('\\\\', '//')) and os.path.commonpath((wurzel, ziel)) == wurzel
+                and (not unterordner or ziel != wurzel)):
+            return real
+    except ValueError:
+        pass
+    raise CloudFehler('pfad')
+
+
+def _studiomedienpfad(reale_wurzel, pfad):
+    ordner = _studio_sicher(reale_wurzel, os.path.dirname(pfad))
+    ziel = os.path.join(ordner, os.path.basename(pfad))
+    real = _studio_sicher(reale_wurzel, ziel, unterordner=True)
+    if os.path.normcase(real) != os.path.normcase(ziel):
+        raise CloudFehler('pfad')
+    return ziel
+
+
+@contextmanager
+def _studiomedienhandle(reale_wurzel, pfad, *, aendern=False, shell=False):
+    ziel = _studiomedienpfad(reale_wurzel, pfad)
+    try:
+        datei = _CloudDatei(ziel, aendern, shell)
+    except FileNotFoundError:
+        yield None
+        return
+    with datei:
+        real = datei.finaler_pfad()
+        if (not os.path.isabs(real) or os.path.normcase(real) != os.path.normcase(ziel)
+                or os.path.normcase(real) != os.path.normcase(_studiomedienpfad(reale_wurzel, pfad))):
+            raise CloudFehler('pfad')
+        _studio_sicher(reale_wurzel, real, unterordner=True)
+        yield datei
+
+
+def sichere_studiomediendatei(wurzel, pfad, *, reale_wurzel=None, shell=False):
+    """Lesendes Handle auf eine echte Datei innerhalb der Studio-Wurzel."""
+    wurzel = os.path.abspath(wurzel)
+    if wurzel.startswith(('\\\\', '//')):
+        raise CloudFehler('pfad')
+    if reale_wurzel is None:
+        reale_wurzel = os.path.realpath(wurzel)
+    if os.fspath(reale_wurzel).startswith(('\\\\', '//')):
+        raise CloudFehler('pfad')
+    return _studiomedienhandle(reale_wurzel, pfad, shell=shell)
+
+
+class _VideoBoxen:
+    """ISO-BMFF-Metadaten lesen und Mediennutzdaten überspringen."""
+
+    def __init__(self, datei, max_bytes=None):
+        self.datei = datei
+        self.ende = datei.seek(0, os.SEEK_END)
+        if max_bytes is not None and self.ende > max_bytes:
+            raise ValueError('Videodatei zu groß')
+        self.rest_boxen = 4096
+        self.rest_eintraege = 200_000
+        self._kinder = {}
+        self._beschreibungen = {}
+        self._mdat = {b[1]: b[2] for b in self.kinder() if b[0] == b'mdat'}
+        self._mdat_start = tuple(self._mdat)
+
+    def _lesen(self, pos, n):
+        self.datei.seek(pos)
+        daten = self.datei.read(n)
+        if len(daten) != n:
+            raise ValueError('abgeschnittene MP4-Struktur')
+        return daten
+
+    def boxen(self, pos, ende):
+        while pos < ende:
+            if ende - pos < 8 or not self.rest_boxen:
+                raise ValueError('abgeschnittene MP4-Struktur oder zu viele Boxen')
+            self.rest_boxen -= 1
+            groesse, typ = struct.unpack('>I4s', self._lesen(pos, 8))
+            kopf = 8
+            if groesse == 1:
+                kopf = 16
+                if ende - pos < kopf:
+                    raise ValueError('abgeschnittene MP4-Boxgröße')
+                groesse, = struct.unpack('>Q', self._lesen(pos + 8, 8))
+            elif groesse == 0:
+                groesse = ende - pos
+            if not kopf <= groesse <= ende - pos:
+                raise ValueError('ungültige MP4-Boxgröße')
+            yield typ, pos + kopf, pos + groesse, pos
+            pos += groesse
+
+    def kinder(self, box=None):
+        if box not in self._kinder:
+            self._kinder[box] = tuple(self.boxen(*(box[1:3] if box else (0, self.ende))))
+        return self._kinder[box]
+
+    def kind(self, box, *pfad):
+        for typ in pfad:
+            box = next((b for b in self.kinder(box) if b[0] == typ), None)
+            if box is None:
+                break
+        return box
+
+    def lesen(self, box, n, offset=0):
+        if box is None or n + offset > box[2] - box[1]:
+            raise ValueError('abgeschnittene oder fehlende MP4-Box')
+        return self._lesen(box[1] + offset, n)
+
+    def _exakt(self, box, n, offset=0):
+        if n + offset != box[2] - box[1]:
+            raise ValueError('falsche MP4-Tabellenlänge')
+        return self.lesen(box, n, offset)
+
+    def _eintraege(self, anzahl, max_eintraege=200_000):
+        if anzahl > min(max_eintraege, self.rest_eintraege):
+            raise ValueError('ungültige oder zu große MP4-Tabelle')
+        self.rest_eintraege -= anzahl
+
+    def _tabelle(self, box, formate, max_eintraege=200_000):
+        version_flags, anzahl = struct.unpack('>II', self.lesen(box, 8))
+        format_eintrag = formate.get(version_flags >> 24)
+        if version_flags & 0xFFFFFF or format_eintrag is None:
+            raise ValueError('ungültige MP4-Tabelle')
+        self._eintraege(anzahl, max_eintraege)
+        daten = self._exakt(box, anzahl * struct.calcsize(format_eintrag), 8)
+        return struct.iter_unpack(format_eintrag, daten)
+
+    def stts(self, box):
+        eintraege = list(self._tabelle(box, {0: '>II'}, 100_000))
+        if any(not n or not delta for n, delta in eintraege):
+            raise ValueError('ungültige MP4-Zeittabelle')
+        return eintraege
+
+    def elst(self, trak):
+        box = self.kind(trak, b'edts', b'elst')
+        if box is None:
+            return []
+        eintraege = list(self._tabelle(box, {0: '>IiI', 1: '>QqI'}, 1024))
+        if any(zeit < -1 for _, zeit, _ in eintraege):
+            raise ValueError('ungültige MP4-Edit-List')
+        return eintraege
+
+    def zeitmass(self, box):
+        version = self.lesen(box, 1)[0]
+        if version == 0:
+            return struct.unpack('>II', self.lesen(box, 8, 12))
+        if version == 1:
+            return struct.unpack('>IQ', self.lesen(box, 12, 20))
+        raise ValueError('unbekannte MP4-Zeitkopfversion')
+
+    def spur_kopf(self, trak):
+        tkhd = self.kind(trak, b'tkhd')
+        version_flags = struct.unpack('>I', self.lesen(tkhd, 4))[0]
+        version, flags = version_flags >> 24, version_flags & 0xFFFFFF
+        if version not in (0, 1):
+            raise ValueError('unbekannte MP4-Spurkopfversion')
+        track_id = struct.unpack('>I', self.lesen(tkhd, 4, 12 if version == 0 else 20))[0]
+        return track_id, bool(flags & 1)
+
+    def track_id(self, trak):
+        return self.spur_kopf(trak)[0]
+
+    def stsd(self, stbl):
+        if stbl not in self._beschreibungen:
+            stsd = self.kind(stbl, b'stsd') if stbl else None
+            flags, anzahl = struct.unpack('>II', self.lesen(stsd, 8))
+            if flags or not 1 <= anzahl <= 256:
+                raise ValueError('ungültige MP4-Samplebeschreibung')
+            eintraege = tuple(self.boxen(stsd[1] + 8, stsd[2]))
+            if len(eintraege) != anzahl:
+                raise ValueError('unvollständige MP4-Samplebeschreibung')
+            self._beschreibungen[stbl] = eintraege
+        return self._beschreibungen[stbl]
+
+    def ton_kanaele(self, stbl):
+        for eintrag in self.stsd(stbl):
+            if eintrag[2] - eintrag[1] >= 18:
+                kanaele, = struct.unpack('>H', self.lesen(eintrag, 2, 16))
+                if kanaele:
+                    return kanaele
+        return 1
+
+    def masse_details(self, trak, stbl):
+        tkhd = self.kind(trak, b'tkhd')
+        version = self.lesen(tkhd, 1)[0]
+        if version not in (0, 1):
+            raise ValueError('unbekannte MP4-Spurkopfversion')
+        matrix = struct.unpack('>9i', self.lesen(tkhd, 36, 40 if version == 0 else 52))
+        a, b_m, u, c_m, d_m, v, _, _, w = matrix
+        eins = 65536
+        drehung = 0
+        matrix_anamorph = False
+        if any((a, b_m, u, c_m, d_m, v, w)):
+            if u != 0 or v != 0 or w not in (0, 0x40000000):
+                matrix_anamorph = True
+            elif (a, b_m, c_m, d_m) == (eins, 0, 0, eins):
+                drehung = 0
+            elif (a, b_m, c_m, d_m) == (-eins, 0, 0, -eins):
+                drehung = 180
+            elif (a, b_m, c_m, d_m) == (0, eins, -eins, 0):
+                drehung = 90
+            elif (a, b_m, c_m, d_m) == (0, -eins, eins, 0):
+                drehung = 270
+            else:
+                matrix_anamorph = True
+        tk_b, tk_h = (x >> 16 for x in struct.unpack('>II', self.lesen(tkhd, 8, 76 if version == 0 else 88)))
+        stsd_b = stsd_h = 0
+        pasp_anamorph = False
+        for eintrag in self.stsd(stbl):
+            if eintrag[2] - eintrag[1] >= 28:
+                b, h = struct.unpack('>HH', self.lesen(eintrag, 4, 24))
+                if b and h and not (stsd_b and stsd_h):
+                    stsd_b, stsd_h = b, h
+            if eintrag[2] - eintrag[1] >= 86:
+                for kind in self.boxen(eintrag[1] + 78, eintrag[2]):
+                    if kind[0] == b'pasp':
+                        hs, vs = struct.unpack('>II', self._exakt(kind, 8))
+                        if not hs or not vs:
+                            raise ValueError('ungültiges MP4-Pixel-Seitenverhältnis')
+                        if abs(hs / vs - 1.0) > 0.02:
+                            pasp_anamorph = True
+        cod_b, cod_h = (stsd_b, stsd_h) if stsd_b and stsd_h else (tk_b, tk_h)
+        if not (cod_b and cod_h):
+            raise ValueError('MP4-Bildmaße fehlen')
+        anamorph = matrix_anamorph or pasp_anamorph or bool(
+            stsd_b and stsd_h and tk_b and tk_h and (abs(tk_b - stsd_b) > 1 or abs(tk_h - stsd_h) > 1))
+        orient_b, orient_h = (cod_h, cod_b) if drehung in (90, 270) else (cod_b, cod_h)
+        return cod_b, cod_h, orient_b, orient_h, drehung, anamorph
+
+    def masse_und_anamorph(self, trak, stbl):
+        cod_b, cod_h, _, _, drehung, anamorph = self.masse_details(trak, stbl)
+        return cod_b, cod_h, anamorph, drehung
+
+    def masse(self, trak, stbl):
+        _, _, orient_b, orient_h, _, _ = self.masse_details(trak, stbl)
+        return orient_b, orient_h
+
+    def _nutzdaten_pruefen(self, start, groesse):
+        index = bisect_right(self._mdat_start, start) - 1
+        if index < 0 or groesse <= 0 or start + groesse > self._mdat[self._mdat_start[index]]:
+            raise ValueError('MP4-Samples liegen außerhalb der Nutzdaten')
+
+    def _tabellenwahl(self, stbl, typ_a, typ_b):
+        tabellen = [b for b in self.kinder(stbl) if b[0] in (typ_a, typ_b)]
+        if len(tabellen) != 1:
+            raise ValueError('fehlende oder doppelte MP4-Sampletabelle')
+        return tabellen[0]
+
+    def _samplegroessen(self, stbl, samples):
+        box = self._tabellenwahl(stbl, b'stsz', b'stz2')
+        flags, feld, anzahl = struct.unpack('>III', self.lesen(box, 12))
+        if flags or anzahl != samples:
+            raise ValueError('MP4-Sampleanzahl passt nicht zur Zeittabelle')
+        if box[0] == b'stsz' and feld:
+            self._exakt(box, 0, 12)
+            return feld, ()
+        self._eintraege(anzahl)
+        if box[0] == b'stsz':
+            groessen = [n for n, in struct.iter_unpack('>I', self._exakt(box, 4 * anzahl, 12))]
+        elif feld == 4:
+            daten = self._exakt(box, (anzahl + 1) // 2, 12)
+            groessen = [(daten[i // 2] & 15) if i % 2 else daten[i // 2] >> 4 for i in range(anzahl)]
+        elif feld == 8:
+            groessen = self._exakt(box, anzahl, 12)
+        elif feld == 16:
+            groessen = [n for n, in struct.iter_unpack('>H', self._exakt(box, 2 * anzahl, 12))]
+        else:
+            raise ValueError('unbekannte MP4-Samplegrößenbreite')
+        if not all(groessen):
+            raise ValueError('leeres MP4-Sample')
+        return 0, groessen
+
+    def chunks_pruefen(self, stbl, samples, beschreibungen):
+        fest, groessen = self._samplegroessen(stbl, samples)
+        box = self._tabellenwahl(stbl, b'stco', b'co64')
+        offsets = [n for n, in self._tabelle(box, {0: '>I' if box[0] == b'stco' else '>Q'})]
+        bereiche = list(self._tabelle(self.kind(stbl, b'stsc'), {0: '>III'}))
+        if not samples and not offsets and not bereiche:
+            return
+        if not offsets or not bereiche or bereiche[0][0] != 1:
+            raise ValueError('MP4-Chunk-Tabelle fehlt')
+        pos = 0
+        for (start, anzahl, beschreibung), (ende, _, _) in pairwise([*bereiche, (len(offsets) + 1, 0, 0)]):
+            if (not 1 <= start < ende <= len(offsets) + 1 or not anzahl or not 1 <= beschreibung <= beschreibungen
+                    or pos + (ende - start) * anzahl > samples):
+                raise ValueError('ungültige MP4-Chunk-Tabelle')
+            for i in range(start - 1, ende - 1):
+                groesse = fest * anzahl if fest else sum(groessen[pos:pos + anzahl])
+                self._nutzdaten_pruefen(offsets[i], groesse)
+                pos += anzahl
+        if pos != samples:
+            raise ValueError('MP4-Chunk-Tabelle deckt nicht alle Samples ab')
+
+    def trex(self, moov):
+        mvex = self.kind(moov, b'mvex')
+        vorgaben = {}
+        for box in self.kinder(mvex) if mvex else ():
+            if box[0] != b'trex':
+                continue
+            flags, track_id, beschreibung, dauer, groesse, _ = struct.unpack('>6I', self._exakt(box, 24))
+            if flags or not track_id or track_id in vorgaben:
+                raise ValueError('ungültige MP4-Fragmentvorgaben')
+            vorgaben[track_id] = (beschreibung, dauer, groesse)
+        return vorgaben
+
+    def _tfhd(self, box, vorgaben, moof_start, letztes_ende):
+        flags, track_id = struct.unpack('>II', self.lesen(box, 8))
+        if flags & ~0x03003B or not track_id:
+            raise ValueError('ungültiger MP4-Fragmentkopf')
+        pos = 8
+        basis = moof_start if flags & 0x020000 or letztes_ende is None else letztes_ende
+        if flags & 1:
+            basis, = struct.unpack('>Q', self.lesen(box, 8, pos))
+            pos += 8
+        werte = [*vorgaben.get(track_id, (1, 0, 0)), 0]
+        for i, feld in enumerate((2, 8, 16, 32)):
+            if flags & feld:
+                werte[i], = struct.unpack('>I', self.lesen(box, 4, pos))
+                pos += 4
+        self._exakt(box, 0, pos)
+        return track_id, basis, *werte[:3], bool(flags & 0x010000)
+
+    def _trun(self, box, basis, start, dauer, groesse):
+        version_flags, anzahl = struct.unpack('>II', self.lesen(box, 8))
+        flags = version_flags & 0xFFFFFF
+        if version_flags >> 24 not in (0, 1) or flags & ~0xF05:
+            raise ValueError('ungültige MP4-Fragmenttabelle')
+        self._eintraege(anzahl)
+        pos = 8
+        if flags & 1:
+            offset, = struct.unpack('>i', self.lesen(box, 4, pos))
+            start = basis + offset
+            pos += 4
+        if flags & 4:
+            pos += 4
+        felder = tuple(bit for bit in (0x100, 0x200, 0x400, 0x800) if flags & bit)
+        daten = self._exakt(box, 4 * len(felder) * anzahl, pos)
+        ticks = bytes_ = 0
+        if anzahl and ((not flags & 0x100 and not dauer) or (not flags & 0x200 and not groesse)):
+            raise ValueError('MP4-Fragment ohne Samplegröße oder -dauer')
+        if flags & 0x300:
+            for werte in struct.iter_unpack('>' + 'I' * len(felder), daten):
+                d = werte[0] if flags & 0x100 else dauer
+                g = werte[int(bool(flags & 0x100))] if flags & 0x200 else groesse
+                if not d or not g:
+                    raise ValueError('MP4-Fragment ohne Samplegröße oder -dauer')
+                ticks += d
+                bytes_ += g
+        else:
+            ticks, bytes_ = anzahl * dauer, anzahl * groesse
+        if anzahl:
+            self._nutzdaten_pruefen(start, bytes_)
+        return anzahl, ticks, start + bytes_
+
+    def _fragmentzeit_pruefen(self, traf, spur, ticks):
+        erwartet = spur.get('erwartet_dts', spur['ticks'])
+        tfdt = self.kind(traf, b'tfdt')
+        if tfdt:
+            flags, = struct.unpack('>I', self.lesen(tfdt, 4))
+            if flags not in (0, 1 << 24):
+                raise ValueError('ungültiger MP4-Fragmentzeitkopf')
+            start, = struct.unpack('>Q' if flags else '>I', self._exakt(tfdt, 8 if flags else 4, 4))
+            zeitmass = spur['zeitmass']
+            if not spur['samples'] and start <= zeitmass:
+                erwartet = start
+            elif (not spur['samples'] or abs(start - erwartet) > max(1, zeitmass // 20)):
+                raise ValueError('MP4-Fragmentlücke in den Zeitstempeln')
+        spur['erwartet_dts'] = erwartet + ticks
+
+    def fragmente_zaehlen(self, moov, spuren):
+        vorgaben = self.trex(moov)
+        erwartet = None
+        for moof in (b for b in self.kinder() if b[0] == b'moof'):
+            mfhd = self.kind(moof, b'mfhd')
+            if mfhd:
+                flags, nr = struct.unpack('>II', self._exakt(mfhd, 8))
+                if flags or not nr or (erwartet is not None and nr != erwartet):
+                    raise ValueError('MP4-Fragmentnummern lückenhaft')
+                erwartet = nr
+            if erwartet is not None:
+                erwartet += 1
+            trafs = [b for b in self.kinder(moof) if b[0] == b'traf']
+            if not trafs:
+                raise ValueError('MP4-Fragment ohne Spuren')
+            letztes_ende = None
+            for traf in trafs:
+                kinder = self.kinder(traf)
+                koepfe = [b for b in kinder if b[0] == b'tfhd']
+                if len(koepfe) != 1:
+                    raise ValueError('fehlender oder doppelter MP4-Fragmentkopf')
+                track_id, basis, beschreibung, dauer, groesse, leer = self._tfhd(
+                    koepfe[0], vorgaben, moof[3], letztes_ende)
+                spur = spuren.get(track_id)
+                if spur is None:
+                    raise ValueError('MP4-Fragment verweist auf unbekannte Spur')
+                letztes_ende = basis
+                samples = laufzeit = 0
+                for trun in (b for b in kinder if b[0] == b'trun'):
+                    n, ticks, letztes_ende = self._trun(trun, basis, letztes_ende, dauer, groesse)
+                    if n and (leer or not 1 <= beschreibung <= len(self.stsd(spur['stbl']))):
+                        raise ValueError('ungültige MP4-Fragment-Samplebeschreibung')
+                    samples += n
+                    laufzeit += ticks
+                if samples:
+                    self._fragmentzeit_pruefen(traf, spur, laufzeit)
+                    spur['samples'] += samples
+                    spur['ticks'] += laufzeit
+
+    def fragmentiert(self, moov):
+        return self.kind(moov, b'mvex') is not None or any(b[0] == b'moof' for b in self.kinder())
+
+
+def _bildpraesentation(bild, film_zeitmass):
+    bilder = bild['samples']
+    bilddauer = bild['ticks'] / bild['zeitmass']
+    fps = bilder / bilddauer
+    edits = bild['edits']
+    if not edits or not film_zeitmass:
+        return bilder, fps, bilddauer
+    # Eine Hybriddatei kann im Filmkopf eine Edit-List für genau den unfragmentierten Anfang tragen.
+    anfang = bild['moov_ticks']
+    if 0 < anfang < bild['ticks'] and len(edits) == 1:
+        d, t, rate = edits[0]
+        if d > 0 and 0 <= t < anfang and rate == 65536:
+            ende = t * film_zeitmass + d * bild['zeitmass']
+            if abs(ende - anfang * film_zeitmass) <= bild['zeitmass']:
+                return bilder, fps, bilddauer
+    if any(r <= 0 for _, t, r in edits if t >= 0):
+        raise ValueError('ungültige MP4-Abspielrate in Edit-List')
+    aktiv = 0.0
+    vorlauf = min(0.25, bilddauer)
+    for d, t, _ in edits:
+        if 0 <= t < bild['ticks']:
+            verfuegbar = min(bilddauer, (bild['ticks'] - t) / bild['zeitmass'] + min(vorlauf, t / bild['zeitmass']))
+            aktiv += verfuegbar if d == 0 else min(verfuegbar, d / film_zeitmass)
+    aktiv = min(bilddauer, aktiv)
+    if aktiv <= 0:
+        raise ValueError('keine sichtbaren Bilder in Edit-List')
+    if len(edits) > 1 or edits[0][1] == -1 or aktiv < bilddauer - 0.5 / fps:
+        bilder = min(bilder, max(1, round(aktiv * fps)))
+    return bilder, fps, aktiv
+
+
+def _ton_aktiv(spur, film_zeitmass):
+    if spur['art'] != b'soun' or not spur['samples'] or spur['ticks'] <= 0:
+        return False
+    edits = spur['edits']
+    if not edits or not film_zeitmass:
+        return True
+    anfang = spur['moov_ticks']
+    if 0 < anfang < spur['ticks'] and len(edits) == 1:
+        d, t, rate = edits[0]
+        if d > 0 and 0 <= t < anfang and rate == 65536:
+            ende = t * film_zeitmass + d * spur['zeitmass']
+            if abs(ende - anfang * film_zeitmass) <= spur['zeitmass']:
+                return True
+    if any(r <= 0 for _, t, r in edits if t >= 0):
+        raise ValueError('ungültige MP4-Abspielrate in Edit-List')
+    aktiv = 0.0
+    for d, t, _ in edits:
+        if 0 <= t < spur['ticks']:
+            verfuegbar = (spur['ticks'] - t) / spur['zeitmass']
+            aktiv += verfuegbar if d == 0 else min(verfuegbar, d / film_zeitmass)
+    return aktiv >= 0.05
+
+
+def _video_datei_analyse(datei_oder_pfad, *, max_bytes=4096 * MB):
+    """Wiedergabespuren, orientierte Maße, Zeit und Ton aus den Spur-Tabellen eines MP4/MOV bestimmen."""
+    if isinstance(datei_oder_pfad, (str, bytes, os.PathLike)):
+        quelle = open(datei_oder_pfad, 'rb')
+    else:
+        quelle = nullcontext(datei_oder_pfad)
+    with quelle as datei:
+        boxen = _VideoBoxen(datei, max_bytes)
+        ftyp = boxen.kind(None, b'ftyp')
+        if ftyp and (ftyp[2] - ftyp[1] < 8 or (ftyp[2] - ftyp[1]) % 4):
+            raise ValueError('ungültiger MP4-Dateikopf')
+        moov = boxen.kind(None, b'moov')
+        if moov is None:
+            raise ValueError('MP4-Filmkopf fehlt')
+        mvhd = boxen.kind(moov, b'mvhd')
+        film_zeitmass = boxen.zeitmass(mvhd)[0] if mvhd else 0
+        fragmentiert = boxen.fragmentiert(moov)
+        spuren = {}
+        zaehler = {b'vide': 0, b'soun': 0}
+        for trak in (b for b in boxen.kinder(moov) if b[0] == b'trak'):
+            hdlr = boxen.kind(trak, b'mdia', b'hdlr')
+            art = boxen.lesen(hdlr, 4, 8) if hdlr else None
+            stbl = boxen.kind(trak, b'mdia', b'minf', b'stbl')
+            if art not in (b'vide', b'soun') and not fragmentiert:
+                continue
+            track_id, standard = boxen.spur_kopf(trak)
+            if not track_id or track_id in spuren:
+                raise ValueError('fehlende oder doppelte MP4-Spurnummer')
+            zeitmass, _ = boxen.zeitmass(boxen.kind(trak, b'mdia', b'mdhd'))
+            if not zeitmass:
+                raise ValueError('MP4-Spur ohne Zeitmaß')
+            ist_av = art in (b'vide', b'soun')
+            if ist_av and stbl is None:
+                raise ValueError('MP4-Spur ohne Sampletabellen')
+            stts = boxen.kind(stbl, b'stts') if stbl else None
+            eintraege = boxen.stts(stts) if ist_av or stts else []
+            samples = sum(n for n, _ in eintraege)
+            ticks = sum(n * d for n, d in eintraege)
+            if ist_av:
+                boxen.chunks_pruefen(stbl, samples, len(boxen.stsd(stbl)))
+            typ_index = zaehler.get(art, 0)
+            if ist_av:
+                zaehler[art] = typ_index + 1
+            spuren[track_id] = dict(
+                trak=trak, art=art, stbl=stbl, samples=samples, ticks=ticks, moov_ticks=ticks,
+                zeitmass=zeitmass, edits=boxen.elst(trak) if ist_av else [], standard=standard,
+                typ_index=typ_index, kanaele=boxen.ton_kanaele(stbl) if art == b'soun' else 0)
+        if fragmentiert:
+            boxen.fragmente_zaehlen(moov, spuren)
+        vide_spuren = [s for s in spuren.values() if s['art'] == b'vide' and s['samples']]
+        if not vide_spuren:
+            raise ValueError('keine lesbare MP4-Bildspur')
+        for s in vide_spuren:
+            s['masse'] = boxen.masse_details(s['trak'], s['stbl'])
+        vide_kandidaten = [s for s in vide_spuren if s['standard']] or vide_spuren
+        if any(s['standard'] for s in vide_spuren):
+            bild = max(vide_kandidaten, key=lambda s: (s['masse'][2] * s['masse'][3], -s['typ_index']))
+        else:
+            bild = vide_kandidaten[0]
+        cod_b, cod_h, breite, hoehe, drehung, anamorph = bild['masse']
+        bilder, fps, dauer_s = _bildpraesentation(bild, film_zeitmass)
+        fps, dauer_s = round(fps, 3), round(dauer_s, 3)
+        if not fps or not dauer_s:
+            raise ValueError('keine lesbare MP4-Bildspur')
+        soun_spuren = [s for s in spuren.values() if s['art'] == b'soun' and s['samples']]
+        ton = None
+        if soun_spuren:
+            soun_kandidaten = [s for s in soun_spuren if s['standard']] or soun_spuren
+            if any(s['standard'] for s in soun_spuren):
+                ton = max(soun_kandidaten, key=lambda s: (s['kanaele'], -s['typ_index']))
+            else:
+                ton = soun_kandidaten[0]
+        hat_ton = bool(ton and _ton_aktiv(ton, film_zeitmass))
+        info = dict(breite=breite, hoehe=hoehe, laenge_bilder=bilder, fps=fps, dauer_s=dauer_s, hat_ton=hat_ton)
+        details = dict(vide_index=bild['typ_index'], soun_index=ton['typ_index'] if hat_ton else None,
+                       codierte_breite=cod_b, codierte_hoehe=cod_h, drehung=drehung, anamorph=anamorph)
+        return info, details
+
+
+def video_datei_info(datei_oder_pfad, *, max_bytes=4096 * MB):
+    """Maße, Zeit und Ton aus den Spur-Tabellen eines MP4/MOV lesen."""
+    return _video_datei_analyse(datei_oder_pfad, max_bytes=max_bytes)[0]
+
+
+VIDEO_STUFEN_HOEHE = {'720p': 720, '1080p': 1080}
+FFMPEG_SPEICHER_LIMIT = 512 * MB
+FFMPEG_PIXEL_STANDARD = 2_600_000
+
+
+def _video_seitenverhaeltnis_pruefen(breite, hoehe, verhaeltnis, vorlagen=None):
+    ist = breite / hoehe
+    if verhaeltnis is None:
+        return ist
+    if verhaeltnis == 'adaptive':
+        if not 0.35 <= ist <= 2.85:
+            raise ValueError('Seitenverhältnis außerhalb des zulässigen Bereichs')
+        start = next((v for v in (vorlagen or ()) if isinstance(v, dict) and v.get('breite') and v.get('hoehe')), None)
+        if start is None:
+            return ist
+        soll = min(2.4, max(1 / 2.4, float(start['breite']) / float(start['hoehe'])))
+        if abs(ist - soll) / soll > 0.08:
+            raise ValueError('Seitenverhältnis weicht vom Startbild ab')
+        return soll
+    m = re.fullmatch(r'(\d+):(\d+)', str(verhaeltnis))
+    if not m or not int(m.group(1)) or not int(m.group(2)):
+        raise ValueError('unbekanntes Seitenverhältnis')
+    soll = int(m.group(1)) / int(m.group(2))
+    if abs(ist - soll) / soll > 0.05:
+        raise ValueError('Seitenverhältnis weicht vom bestellten Format ab')
+    return soll
+
+
+def _video_aufloesung_pruefen(breite, hoehe, aufloesung, soll_verhaeltnis=None):
+    flaeche = breite * hoehe
+    kurz, lang = min(breite, hoehe), max(breite, hoehe)
+    if aufloesung is None:
+        if kurz < 480 or flaeche > 4_194_304:
+            raise ValueError('Videomaße außerhalb des zulässigen Bereichs')
+        return 4_194_304
+    h_nenn = VIDEO_STUFEN_HOEHE.get(str(aufloesung).lower())
+    if h_nenn is None:
+        raise ValueError('unbekannte Videoauflösung')
+    r = soll_verhaeltnis if soll_verhaeltnis else (breite / hoehe)
+    ar = max(r, 1.0 / r)
+    ziel_flaeche = h_nenn * h_nenn * min(ar, 16.0 / 9.0)
+    max_flaeche = round(h_nenn * h_nenn * max(ar, 16.0 / 9.0) * 1.15)
+    min_kurz = round(math.sqrt(ziel_flaeche / ar) * 0.94)
+    min_lang = round(math.sqrt(ziel_flaeche * ar) * 0.94)
+    if not (ziel_flaeche * 0.88 <= flaeche <= max_flaeche and kurz >= min_kurz and lang >= min_lang):
+        raise ValueError('Videomaße passen nicht zur bestellten Auflösung')
+    return max_flaeche
+
+
+@contextmanager
+def _job_speichergrenze(bytes_limit):
+    job = _KERNEL.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        lim = _JobSpeichergrenzen()
+        lim.grund.flags = 0x00000100 | 0x00002000  # JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        lim.prozess_speicher = bytes_limit
+        if not _KERNEL.SetInformationJobObject(job, 9, ctypes.byref(lim), ctypes.sizeof(lim)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        yield job
+    finally:
+        _KERNEL.CloseHandle(job)
+
+
+def _job_ausfuehren(befehl, speicher_limit, timeout=25):
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) | 0x00000004  # CREATE_SUSPENDED
+    with _job_speichergrenze(speicher_limit) as job:
+        proc = subprocess.Popen(befehl, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                creationflags=flags)
+        try:
+            handle = wt.HANDLE(int(proc._handle))
+            if not _KERNEL.AssignProcessToJobObject(job, handle):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if _NTDLL.NtResumeProcess(handle) < 0:
+                raise OSError('Medienprüfprozess konnte nicht gestartet werden')
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as ex:
+            proc.kill()
+            proc.communicate()
+            raise ValueError('Videoprüfung hat zu lange gedauert') from ex
+        except BaseException:
+            proc.kill()
+            proc.communicate()
+            raise
+    return proc.returncode, stdout, stderr
+
+
+def _video_dekodieren(pfad, info, *, max_pixels=FFMPEG_PIXEL_STANDARD, speicher_limit=FFMPEG_SPEICHER_LIMIT,
+                      vide_index=0, soun_index=None, codierte_masse=None):
+    ffmpeg = shutil.which('ffmpeg')
+    if not ffmpeg:
+        raise ValueError('ffmpeg fehlt zur Videoprüfung')
+    ffprobe = shutil.which('ffprobe') or os.path.join(
+        os.path.dirname(ffmpeg), 'ffprobe.exe' if os.name == 'nt' else 'ffprobe')
+    if not ffprobe or not os.path.isfile(ffprobe):
+        raise ValueError('ffprobe fehlt zur Videoprüfung')
+    # 1. Native Maße und Pixel-Seitenverhältnis jedes einzelnen dekodierten Frames bis zum letzten Bild prüfen.
+    rc_p, out_p, err_p = _job_ausfuehren([
+        ffprobe, '-v', 'error', '-protocol_whitelist', 'file', '-threads', '1', '-max_pixels', str(max_pixels),
+        '-select_streams', f'v:{vide_index}', '-show_entries', 'frame=width,height,sample_aspect_ratio',
+        '-of', 'csv=p=0', os.fspath(pfad),
+    ], speicher_limit)
+    if rc_p != 0 or err_p.strip():
+        raise ValueError('Videodaten lassen sich nicht vollständig dekodieren')
+    frame_zeilen = [z for z in out_p.splitlines() if z.strip()]
+    if not frame_zeilen:
+        raise ValueError('Keine dekodierbaren Einzelbilder gefunden')
+    erwartet_nativ = codierte_masse
+    for zeile in frame_zeilen:
+        teile = zeile.decode('ascii', 'replace').rstrip(',').split(',')
+        if len(teile) < 2:
+            raise ValueError('Ungültige Frame-Maßangabe')
+        fw, fh = int(teile[0]), int(teile[1])
+        if fw <= 0 or fh <= 0 or fw * fh > max_pixels:
+            raise ValueError('Frame-Maße außerhalb der Stufengrenze')
+        if erwartet_nativ is None:
+            if (fw, fh) not in {(info['breite'], info['hoehe']), (info['hoehe'], info['breite'])}:
+                raise ValueError('Native Bildmaße weichen vom Containerkopf ab')
+            erwartet_nativ = (fw, fh)
+        elif (fw, fh) != erwartet_nativ:
+            raise ValueError('Auflösungswechsel innerhalb der Videospur')
+        if len(teile) >= 3:
+            m_sar = re.fullmatch(r'(\d+):(\d+)', teile[2].strip())
+            if m_sar and int(m_sar.group(1)) and int(m_sar.group(2)):
+                if abs(int(m_sar.group(1)) / int(m_sar.group(2)) - 1.0) > 0.02:
+                    raise ValueError('Anamorphes Video wird für Cloud-Downloads nicht akzeptiert')
+
+    # 2. Automatische Standardwiedergabe der Bildspur in FFmpeg separat messen (ohne Überlagerung durch nachlaufenden Ton).
+    pruefe_ton = bool(info.get('hat_ton'))
+    with tempfile.TemporaryDirectory() as tmp:
+        y4m_pfad = os.path.join(tmp, 'kopf.y4m')
+        pcm_pfad = os.path.join(tmp, 'ton.pcm')
+        befehl = [
+            ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error', '-xerror', '-protocol_whitelist', 'file',
+            '-threads', '1', '-max_pixels', str(max_pixels), '-y', '-i', os.fspath(pfad),
+            '-an', '-sn', '-dn', '-progress', 'pipe:1', '-f', 'null', '-',
+            '-an', '-sn', '-dn', '-frames:v', '1', '-pix_fmt', 'yuv420p', '-f', 'yuv4mpegpipe', y4m_pfad,
+        ]
+        rc, stdout, stderr = _job_ausfuehren(befehl, speicher_limit)
+        stand = {}
+        for zeile in stdout.splitlines():
+            name, _, wert = zeile.partition(b'=')
+            if name == b'progress' and wert != b'end':
+                stand.clear()
+            else:
+                stand[name] = wert
+        if rc != 0 or stderr.strip() or stand.get(b'progress') != b'end':
+            raise ValueError('Videodaten lassen sich nicht vollständig dekodieren')
+        bilder = int(stand.get(b'frame', b'0'))
+        if bilder < 1 or abs(bilder - info['laenge_bilder']) > 2 or abs(bilder / info['fps'] - info['dauer_s']) > 0.25:
+            raise ValueError('Dekodierte Bildzahl oder Bilddauer weicht von der Videospur ab')
+        zeit = stand.get(b'out_time_us')
+        if zeit not in (None, b'N/A'):
+            sekunden = int(zeit) / 1_000_000
+            if sekunden >= 0 and abs(sekunden - info['dauer_s']) > 0.35:
+                raise ValueError('Dekodierte Laufzeit weicht von der Videospur ab')
+        if not os.path.isfile(y4m_pfad):
+            raise ValueError('Dekodierter Bildkopf fehlt')
+        with open(y4m_pfad, 'rb') as y4m:
+            kopf = y4m.readline(256).decode('ascii', 'replace')
+        m_w, m_h = re.search(r'\bW(\d+)\b', kopf), re.search(r'\bH(\d+)\b', kopf)
+        if not kopf.startswith('YUV4MPEG2 ') or not m_w or not m_h:
+            raise ValueError('Ungültiger dekodierter Bildkopf')
+        dek_b, dek_h = int(m_w.group(1)), int(m_h.group(1))
+        if dek_b <= 0 or dek_h <= 0 or dek_b * dek_h > max_pixels or (dek_b, dek_h) != (info['breite'], info['hoehe']):
+            raise ValueError('Dekodierte Bildmaße weichen vom Containerkopf ab')
+        m_sar = re.search(r'\bA(\d+):(\d+)\b', kopf)
+        if m_sar and int(m_sar.group(1)) and int(m_sar.group(2)):
+            if abs(int(m_sar.group(1)) / int(m_sar.group(2)) - 1.0) > 0.02:
+                raise ValueError('Anamorphes Video wird für Cloud-Downloads nicht akzeptiert')
+        if pruefe_ton:
+            rc_a, _, err_a = _job_ausfuehren([
+                ffmpeg, '-nostdin', '-hide_banner', '-loglevel', 'error', '-xerror', '-protocol_whitelist', 'file',
+                '-threads', '1', '-y', '-i', os.fspath(pfad),
+                '-vn', '-sn', '-dn', '-c:a', 'pcm_u8', '-ac', '1', '-ar', '1000', '-f', 'u8', pcm_pfad,
+            ], speicher_limit)
+            if rc_a != 0 or err_a.strip():
+                raise ValueError('Audiodaten lassen sich nicht vollständig dekodieren')
+            pcm_groesse = os.path.getsize(pcm_pfad) if os.path.isfile(pcm_pfad) else 0
+            if pcm_groesse < 50:
+                info['hat_ton'] = False
 
 
 def _json(wert):
@@ -700,8 +1473,9 @@ def profile_lesen(datei):
         for art, kennung in arten.items():
             if not isinstance(kennung, str) or not re.fullmatch(r'[A-Za-z0-9._/-]{1,200}', kennung):
                 raise ValueError
+        video = bool(arten.keys() & {'video_text', 'video_bild'})
         if 'frist_sekunden' in p:
-            _zahl(p['frist_sekunden'], 1200 if set(arten) & {'bild', 'bearbeiten'} else 1, 86400)
+            _zahl(p['frist_sekunden'], 2400 if video else 1200, 86400)
         reserviert = [_id(p['prompt_feld']), _id(p['format_feld'])]
         max_vorlagen = _zahl(p.get('max_vorlagen', 0), 0, 10)
         if max_vorlagen:
@@ -747,7 +1521,7 @@ def profile_lesen(datei):
         if not stufen:
             raise ValueError
         modelle[mid] = dict(p, stufen=stufen, max_vorlagen=max_vorlagen,
-                            anzahl_max=_zahl(p.get('anzahl_max', 1), 1, 4))
+                            anzahl_max=_zahl(p.get('anzahl_max', 1), 1, 1 if video else 4))
     return modelle
 
 
@@ -1011,6 +1785,7 @@ class Cloud:
                 stufen.append(stufe)
             ausgabe.append(dict(id=p['id'], name=p['name'], arten=list(p['arten']), formate=list(p['formate']),
                                 max_vorlagen=p['max_vorlagen'], anzahl_max=p['anzahl_max'],
+                                format_mit_startbild=p.get('format_mit_startbild'),
                                 sichtbar=bool(status['sichtbar']), gesperrt=bool(status['gesperrt']),
                                 standard=standard, stufen=stufen))
         return ausgabe
@@ -1039,16 +1814,7 @@ class Cloud:
         return pfad
 
     def _sicher(self, pfad, *, unterordner=False):
-        real = os.path.realpath(pfad)
-        try:
-            wurzel = os.path.normcase(self.reale_wurzel)
-            ziel = os.path.normcase(real)
-            if (not real.startswith(('\\\\', '//')) and os.path.commonpath((wurzel, ziel)) == wurzel
-                    and (not unterordner or ziel != wurzel)):
-                return real
-        except ValueError:
-            pass
-        raise CloudFehler('pfad')
+        return _studio_sicher(self.reale_wurzel, pfad, unterordner=unterordner)
 
     @staticmethod
     def _bibliotheks_png(rel):
@@ -1109,15 +1875,19 @@ class Cloud:
         if art in ('bearbeiten', 'video_bild') and not roh:
             raise CloudFehler('vorlage')
         vorlagen, rest = [], 100 * MB
-        for v in roh:
+        for n, v in enumerate(roh):
             if not isinstance(v, dict) or v.get('art') != 'bibliothek':
+                raise CloudFehler('vorlage')
+            rolle = ('start' if n == 0 else 'ende') if art == 'video_bild' else 'vorlage'
+            if art == 'video_bild' and v.get('rolle') not in (None, rolle):
                 raise CloudFehler('vorlage')
             pfad = self._vorlage_pfad(v.get('pfad'))
             daten, rel = self._vorlage_lesen(pfad, min(rest, self.cfg['vorlage_max_mb'] * MB))
-            png_bereinigen(daten)
+            bereinigt = png_bereinigen(daten)
+            v_breite, v_hoehe = struct.unpack('>II', bereinigt[16:24])
             rest -= len(daten)
             vorlagen.append(dict(rel=rel, pfad=os.path.normpath(os.path.join(self.reale_wurzel, rel)),
-                                 name=rel.rsplit('/', 1)[-1],
+                                 name=rel.rsplit('/', 1)[-1], rolle=rolle, breite=v_breite, hoehe=v_hoehe,
                                  groesse=len(daten), sha256=hashlib.sha256(daten).hexdigest()))
         return vorlagen
 
@@ -1151,7 +1921,8 @@ class Cloud:
             if a['zustand'] != 'angehalten':
                 raise CloudFehler('zustand')
             alt = json.loads(a['daten'])
-            d = dict(alt, vorlagen=[dict(art='bibliothek', pfad=v['rel']) for v in alt['vorlagen']], anzahl=1)
+            d = dict(alt, vorlagen=[dict(art='bibliothek', pfad=v['rel'], rolle=v.get('rolle'))
+                                    for v in alt['vorlagen']], anzahl=1)
         mid, art = _id(d.get('modell_id')), _id(d.get('art'))
         p = self.modelle.get(mid)
         if not p or art not in p['arten']:
@@ -1176,7 +1947,7 @@ class Cloud:
         anzahl = _zahl(d.get('anzahl', 1), 1, p['anzahl_max'])
         vorlagen = self._vorlagen(d.get('vorlagen', []), p, art)
         format_wert = p['formate'][format_id]
-        if vorlagen and p.get('format_mit_startbild'):
+        if art == 'video_bild' and vorlagen and p.get('format_mit_startbild'):
             format_wert = p['format_mit_startbild']
         eingabe = dict(p.get('feste_felder', {}), **stufe['felder'])
         eingabe.update({p['prompt_feld']: text, p['format_feld']: format_wert})
@@ -1214,7 +1985,7 @@ class Cloud:
             )
         if d['reservier_betrag'] * d['anzahl'] <= min(rest, auftragsgrenze):
             self._guthaben_aktualisieren()
-        return dict(id=angebot, ablauf=ablauf, modell=d['modell'], anzahl=d['anzahl'],
+        return dict(id=angebot, ablauf=ablauf, modell=d['modell'], art=d['art'], anzahl=d['anzahl'],
                     preis_art=d['preis_art'], schaetzung_betrag=_anzeige(d['schaetzung_betrag'] * d['anzahl']),
                     reservier_betrag=_anzeige(d['reservier_betrag'] * d['anzahl']),
                     usd_je_credit=self.cfg['usd_je_credit'], hinweis_annahme=d['buchung_ab'] == 'annahme',
@@ -1745,32 +2516,21 @@ class Cloud:
             self._wecker.clear()
 
     def _rel(self, pfad):
-        return os.path.relpath(pfad, self.wurzel).replace(os.sep, '/')
+        pfad = os.path.abspath(pfad)
+        for basis in (self.wurzel, self.reale_wurzel):
+            try:
+                if os.path.commonpath((os.path.normcase(basis), os.path.normcase(pfad))) == os.path.normcase(basis):
+                    rel = os.path.relpath(pfad, basis).replace(os.sep, '/')
+                    return '' if rel == '.' else rel
+            except ValueError:
+                continue
+        raise CloudFehler('pfad')
 
     def _datei_pfad(self, pfad):
-        # Aufgelöste Eltern verwenden und Dateiverknüpfungen nie als eigenes Medium behandeln.
-        ordner = self._sicher(os.path.dirname(pfad))
-        ziel = os.path.join(ordner, os.path.basename(pfad))
-        real = self._sicher(ziel, unterordner=True)
-        if os.path.normcase(real) != os.path.normcase(ziel):
-            raise CloudFehler('pfad')
-        return ziel
+        return _studiomedienpfad(self.reale_wurzel, pfad)
 
-    @contextmanager
     def _datei_handle(self, pfad, *, aendern=False, shell=False):
-        ziel = self._datei_pfad(pfad)
-        try:
-            datei = _CloudDatei(ziel, aendern, shell)
-        except FileNotFoundError:
-            yield None
-            return
-        with datei:
-            real = datei.finaler_pfad()
-            if (not os.path.isabs(real) or os.path.normcase(real) != os.path.normcase(ziel)
-                    or os.path.normcase(real) != os.path.normcase(self._datei_pfad(pfad))):
-                raise CloudFehler('pfad')
-            self._sicher(real, unterordner=True)
-            yield datei
+        return _studiomedienhandle(self.reale_wurzel, pfad, aendern=aendern, shell=shell)
 
     @contextmanager
     def _ordner_handle(self, pfad, *, dacl=False, einlegen=True):
@@ -1835,9 +2595,9 @@ class Cloud:
         stamm, endung = os.path.splitext(name)
         for nr in range(1000):
             pfad = os.path.join(ordner, name if not nr else f'{stamm}_{nr}{endung}')
-            if (not os.path.lexists(self._datei_pfad(pfad)) and not os.path.lexists(self._datei_pfad(pfad + '.json'))
-                    and not db.execute("SELECT 1 FROM dateien WHERE zustand!='entfernt' AND (pfad=? OR ziel=?)",
-                                       (pfad, pfad)).fetchone()):
+            kanonisch = self._datei_pfad(pfad)
+            if (not os.path.lexists(kanonisch) and not os.path.lexists(self._datei_pfad(pfad + '.json'))
+                    and self._datei_suchen(db, kanonisch) is None):
                 return pfad
         raise CloudFehler('datei')
 
@@ -1850,23 +2610,40 @@ class Cloud:
                        (*werte, f['auftrag_id'], f['position']))
             return self._dateieintrag(db, f['auftrag_id'], f['position'])
 
-    def _meta(self, a, f, pfad):
+    def _meta(self, a, f, pfad, video_info=None):
         d = json.loads(a['daten'])
         credits = _anzeige(a['betrag'])
         uploads = [dict(pfad=v['rel'].replace('\\', '/'), name=v['name'], sha256=v['sha256']) for v in d['vorlagen']]
+        vorlagen = [dict(art='bibliothek', pfad=upload['pfad'],
+                         rolle=v.get('rolle') or (('start' if n == 0 else 'ende') if d['art'] == 'video_bild' else 'vorlage'))
+                    for n, (upload, v) in enumerate(zip(uploads, d['vorlagen']))]
+        if self._medium(d['art']) == 'video' and video_info is None:
+            try:
+                with self._datei_handle(pfad) as datei:
+                    if datei is not None:
+                        video_info = video_datei_info(datei)
+                if video_info is not None:
+                    with self._datei_handle(pfad + '.json') as meta_datei:
+                        if self._json_passt(meta_datei, f):
+                            meta_datei.anfang()
+                            gespeichert = json.loads(meta_datei.lesen(128 * 1024).decode('utf-8'))
+                            if gespeichert.get('hat_ton') is False:
+                                video_info['hat_ton'] = False
+            except (OSError, CloudFehler, ValueError, RecursionError, struct.error):
+                pass
         return dict(format='werkstatt-studio/1', herkunft='studio', anbieter='kie.ai', art=d['art'],
                     prompt=d['prompt'], zusatz=d['zusatz'], modell=d['modell'], auftrag=a['id'],
                     datei=os.path.basename(pfad), erstellt=datetime.fromtimestamp(a['erstellt']).isoformat(timespec='seconds'),
                     projekt=os.path.dirname(self._rel(pfad)), bildformat=d['format'], kosten_usd=credits * self.cfg['usd_je_credit'],
-                    vorlagen=[dict(art='bibliothek', pfad=v['pfad'], rolle='vorlage') for v in uploads],
+                    vorlagen=vorlagen, **(video_info or {}),
                     cloud=dict(modell_id=d['modell_id'], modell=d['modell'], revision=d['revision'], stufe=d['stufe'],
                                task_id=a['task_id'], credits=credits, credits_quelle=a['quelle'], position=f['position'],
                                hochgeladen=uploads))
 
-    def _meta_datei(self, f, pfad, *, ordner=None):
+    def _meta_datei(self, f, pfad, *, ordner=None, video_info=None):
         with self._db() as db:
             a = self._auftrag(db, f['auftrag_id'])
-            inhalt = _json(self._meta(a, f, pfad)).encode()
+        inhalt = _json(self._meta(a, f, pfad, video_info)).encode()
         schreiben = lambda datei: datei.write(inhalt)
         if ordner is None:
             self._neu_schreiben(pfad + '.json', schreiben)
@@ -1920,7 +2697,7 @@ class Cloud:
                 VALUES (?,?,?,?,'geplant')""", (a['id'], position, pfad, sha))
             return self._dateieintrag(db, a['id'], position)
 
-    def _veroeffentlichen(self, f, daten=None):
+    def _veroeffentlichen(self, f, daten=None, *, video_info=None):
         while f['zustand'] == 'geplant':
             if alt_json := f['quelle_json']:
                 with self._datei_handle(alt_json, aendern=True) as datei:
@@ -1951,7 +2728,12 @@ class Cloud:
                 continue
             try:
                 if not meta:
-                    self._meta_datei(f, pfad)
+                    if video_info is not None:
+                        self._meta_datei(f, pfad, video_info=video_info)
+                    elif medium or daten is not None or not pfad.lower().endswith(('.mp4', '.mov')):
+                        self._meta_datei(f, pfad)
+                    else:
+                        return False
                 with self._datei_handle(pfad + '.json') as metadata:
                     if not self._json_passt(metadata, f):
                         continue
@@ -1984,6 +2766,52 @@ class Cloud:
                 return True
         return False
 
+    @contextmanager
+    def _ergebnisdatei(self, video):
+        if not video:
+            with tempfile.TemporaryFile(dir=self.daten) as datei:
+                yield datei
+            return
+        # FFmpeg öffnet den Clip lesend, während dieses Handle für die Veröffentlichung offen bleibt.
+        datei = tempfile.NamedTemporaryFile(dir=self.daten, prefix='.studio-cloud-download-', suffix='.mp4', delete=False)
+        try:
+            with datei:
+                yield datei
+        finally:
+            os.unlink(datei.name)
+
+    def _video_download_pruefen(self, datei, endung, d):
+        try:
+            if endung not in ('.mp4', '.mov'):
+                raise ValueError('falsches Videoformat')
+            datei.flush()
+            info, details = _video_datei_analyse(datei, max_bytes=self.cfg['ergebnis_max_mb']['video'] * MB)
+            if details['anamorph']:
+                raise ValueError('Anamorphes Video wird für Cloud-Downloads nicht akzeptiert')
+            eingabe = d.get('eingabe') or {}
+            dauer = info['dauer_s']
+            if not 0 < dauer <= 120:
+                raise ValueError('ungültige Videolaufzeit')
+            if eingabe.get('duration') is not None:
+                soll = float(eingabe['duration'])
+                if not math.isfinite(soll) or abs(dauer - soll) > max(0.4, soll * 0.1):
+                    raise ValueError('Videolaufzeit weicht von bestellter Dauer ab')
+            soll_r = _video_seitenverhaeltnis_pruefen(info['breite'], info['hoehe'], eingabe.get('aspect_ratio'),
+                                                     d.get('vorlagen'))
+            max_pixels = _video_aufloesung_pruefen(info['breite'], info['hoehe'], eingabe.get('resolution'), soll_r)
+            if details['codierte_breite'] * details['codierte_hoehe'] > max_pixels:
+                raise ValueError('Codierte Videomaße überschreiten die Stufengrenze')
+            if eingabe.get('generate_audio') is True and info['hat_ton'] is not True:
+                raise ValueError('bestellte Tonspur fehlt')
+            _video_dekodieren(datei.name, info, max_pixels=max_pixels,
+                              vide_index=details['vide_index'], soun_index=details['soun_index'],
+                              codierte_masse=(details['codierte_breite'], details['codierte_hoehe']))
+            if eingabe.get('generate_audio') is True and info['hat_ton'] is not True:
+                raise ValueError('bestellte Tonspur liefert keinen wiedergegebenen Ton')
+            return info
+        except (OSError, ValueError, TypeError, struct.error) as ex:
+            raise CloudFehler('datei') from ex
+
     def _laden(self, a, d, url=None):
         aid = a['id']
         try:
@@ -2015,12 +2843,17 @@ class Cloud:
                     raise CloudFehler('abholen')
             if not url:
                 raise CloudFehler('abholen')
-            # Der Download bleibt bis zur Größen- und Typprüfung außerhalb der Bibliothek.
-            with tempfile.TemporaryFile(dir=self.daten) as datei:
-                endung, sha = self.netz.laden(url, datei, self._medium(d['art']) == 'video')
+            # Erst nach der Prüfung kann der Download in die Bibliothek gelangen.
+            video = self._medium(d['art']) == 'video'
+            with self._ergebnisdatei(video) as datei:
+                endung, sha = self.netz.laden(url, datei, video)
+                video_info = self._video_download_pruefen(datei, endung, d) if video else None
                 with self._dateien_mutex:
                     f = self._planen(a, d, endung, sha)
-                    self._veroeffentlichen(f, datei)
+                    if video_info is None:
+                        self._veroeffentlichen(f, datei)
+                    else:
+                        self._veroeffentlichen(f, datei, video_info=video_info)
                     self._fertig(aid)
         except NETZFEHLER as ex:
             if isinstance(ex, CloudFehler) and ex.code in ('datenbank_fehler', 'ausgelastet'):
@@ -2036,38 +2869,60 @@ class Cloud:
                 db.execute("UPDATE auftraege SET zustand='fehler', meldung='anbieter_fehler' WHERE id=?", (aid,))
 
     def _datei_suchen(self, db, pfad):
-        return db.execute("""SELECT * FROM dateien WHERE zustand!='entfernt' AND (pfad=? OR ziel=?)
-            ORDER BY zustand='veroeffentlicht' DESC LIMIT 1""", (pfad, pfad)).fetchone()
+        kanonisch = self._datei_pfad(pfad)
+        direkt = db.execute("""SELECT * FROM dateien WHERE zustand!='entfernt'
+            AND (pfad IN (?,?) OR ziel IN (?,?)) ORDER BY zustand='veroeffentlicht' DESC LIMIT 1""",
+                            (pfad, kanonisch, pfad, kanonisch)).fetchone()
+        if direkt:
+            return direkt
+        # Das Journal kann einen Projektalias enthalten, während Aufrufer den aufgelösten Pfad verwenden.
+        name = os.path.normcase(os.path.basename(kanonisch))
+        endung = os.sep + name
+        ziel = os.path.normcase(kanonisch)
+        zeilen = db.execute("""SELECT * FROM dateien WHERE zustand!='entfernt'
+            AND (substr(pfad, -length(?)) = ? COLLATE NOCASE OR substr(ziel, -length(?)) = ? COLLATE NOCASE)
+            ORDER BY zustand='veroeffentlicht' DESC""", (endung, endung, endung, endung))
+        for zeile in zeilen:
+            for kandidat in (zeile['pfad'], zeile['ziel']):
+                if not kandidat or os.path.normcase(os.path.basename(kandidat)) != name:
+                    continue
+                try:
+                    if os.path.normcase(self._datei_pfad(kandidat)) == ziel:
+                        return zeile
+                except (OSError, CloudFehler):
+                    continue
+        return None
 
     def info(self, pfad):
         try:
-            pfad = os.path.abspath(pfad)
+            kanonisch = self._datei_pfad(os.path.abspath(pfad))
             with self._db() as db:
-                f = self._datei_suchen(db, pfad)
+                f = self._datei_suchen(db, kanonisch)
                 a = self._auftrag(db, f['auftrag_id']) if f else None
-            if a and self._medium_eigen(pfad, f):
-                return self._meta(a, f, pfad)
+            if a and self._medium_eigen(kanonisch, f):
+                return self._meta(a, f, f['pfad'])
         except (CloudFehler, OSError):
             pass
         return None
 
     def datei_aktion(self, pfad, projekt=None):
         with self._dateien_mutex:
-            pfad = os.path.abspath(pfad)
+            kanonisch = self._datei_pfad(os.path.abspath(pfad))
             with self._db(True) as db:
-                f = self._datei_suchen(db, pfad)
-                if not f or f['zustand'] != 'veroeffentlicht' or not self._medium_eigen(pfad, f):
+                f = self._datei_suchen(db, kanonisch)
+                if not f or f['zustand'] != 'veroeffentlicht' or not self._medium_eigen(f['pfad'], f):
                     raise CloudFehler('datei')
-                self._datei_pfad(pfad + '.json')
+                quelle_json = f['pfad'] + '.json'
+                self._datei_pfad(quelle_json)
                 ziel = None
                 if projekt is not None:
                     ordner = self._projekt(projekt)
-                    if os.path.normcase(self._sicher(ordner)) == os.path.normcase(self._sicher(os.path.dirname(pfad))):
-                        return self._rel(pfad)
-                    ziel = self._frei(db, ordner, os.path.basename(pfad))
+                    if os.path.normcase(self._sicher(ordner)) == os.path.normcase(self._sicher(os.path.dirname(f['pfad']))):
+                        return self._rel(f['pfad'])
+                    ziel = self._frei(db, ordner, os.path.basename(f['pfad']))
                 zustand = 'entfernen_geplant' if ziel is None else 'verschieben_geplant'
                 db.execute("""UPDATE dateien SET zustand=?, ziel=?, quelle_json=?, medium_erledigt=0, json_erledigt=0
-                    WHERE auftrag_id=? AND position=?""", (zustand, ziel, pfad + '.json', f['auftrag_id'], f['position']))
+                    WHERE auftrag_id=? AND position=?""", (zustand, ziel, quelle_json, f['auftrag_id'], f['position']))
                 f = self._dateieintrag(db, f['auftrag_id'], f['position'])
             if ziel is None:
                 self._entfernen_abschliessen(f)
